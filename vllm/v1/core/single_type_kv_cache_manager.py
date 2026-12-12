@@ -2074,6 +2074,8 @@ class MambaManager(SingleTypeKVCacheManager):
             self._tips: dict[BlockHash, BlockHash | None] = {}
             self._req_hit: dict[str, BlockHash] = {}
             self._req_tip: dict[str, tuple[int, BlockHash]] = {}
+            # Decode-state hash -> first prompt state of its decode-hit chain.
+            self._decode_roots: dict[BlockHash, BlockHash] = {}
 
     def add_local_computed_blocks(
         self,
@@ -2754,17 +2756,19 @@ class MambaManager(SingleTypeKVCacheManager):
         return idx
 
     def cache_blocks_on_free(self, request: Request) -> None:
-        """Refresh the latest prompt state, cache the held latest decode-crossed
-        boundary state and deprioritize superseded states."""
+        """Refresh the chain's root prompt state, cache the held latest
+        decode-crossed boundary state and deprioritize superseded states."""
         if self.keep_decode_resume_state:
+            root = None
             if request.is_finished():
                 # The prompt state was freed early in decode; give it the age of
                 # the decode state, as the next turn may not replay the output.
-                tip = self._req_tip.get(request.request_id)
-                prompt_hash = tip[1] if tip else self._req_hit.get(request.request_id)
-                if prompt_hash is not None and (
+                # Refresh the chain's root: templates that drop reasoning at a
+                # user turn resume there, not at this request's prompt.
+                root = self._req_root(request.request_id)
+                if root is not None and (
                     cached := self.block_pool.get_cached_block(
-                        prompt_hash, [self.kv_cache_group_id]
+                        root, [self.kv_cache_group_id]
                     )
                 ):
                     self.block_pool.refresh_blocks(cached)
@@ -2794,8 +2798,28 @@ class MambaManager(SingleTypeKVCacheManager):
                     materialized=True,
                 )
                 self._record_tip(request.request_id, blocks[idx])
+                if root is not None:
+                    self._record_decode_root(blocks[idx], root)
         if self.enable_caching:
             self._deprioritize_superseded_state(request)
+
+    def _record_decode_root(self, block: KVCacheBlock, root: BlockHash) -> None:
+        assert block.block_hash is not None
+        roots = self._decode_roots
+        roots[get_block_hash(block.block_hash)] = root
+        pool, gids = self.block_pool, [self.kv_cache_group_id]
+        if len(roots) > pool.num_gpu_blocks:
+            self._decode_roots = {
+                h: r for h, r in roots.items() if pool.get_cached_block(h, gids)
+            }
+
+    def _req_root(self, request_id: str) -> BlockHash | None:
+        """First prompt state of the request's chain of decode-state hits."""
+        hit = self._req_hit.get(request_id)
+        if hit is not None and (root := self._decode_roots.get(hit)) is not None:
+            return root
+        tip = self._req_tip.get(request_id)
+        return tip[1] if tip else hit
 
     def _record_tip(self, request_id: str, block: KVCacheBlock) -> None:
         if block.block_hash is None or block.block_hash_num_tokens is None:
@@ -2865,6 +2889,7 @@ class MambaManager(SingleTypeKVCacheManager):
             self._tips.clear()
             self._req_hit.clear()
             self._req_tip.clear()
+            self._decode_roots.clear()
 
     def new_step_starts(self) -> None:
         super().new_step_starts()

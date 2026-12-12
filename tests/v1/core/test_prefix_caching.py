@@ -7707,6 +7707,42 @@ def test_mamba_refresh_keeps_replayed_hits_and_deprioritization():
     assert next(b for b in free_blocks if b.block_hash is not None) is superseded[0]
 
 
+def test_mamba_refresh_follows_decode_hit_chain_to_its_root():
+    """A request that resumed from the previous request's decode state (a tool
+    loop) refreshes the chain's first prompt state, where a template that drops
+    reasoning at the next user turn resumes."""
+    block_size = 16
+    manager = make_kv_cache_manager(
+        _make_hybrid_kv_cache_config(block_size, 80, ["full", "mamba"]),
+        max_model_len=8192,
+        enable_caching=True,
+        hash_block_size=block_size,
+        retention_interval=0,
+    )
+    first = make_request("r1", [1] * 40, block_size, sha256)
+    assert _run_mamba_finished_request(manager, first, [32, 40], 32) == 0
+    other = make_request("o", [9] * 40, block_size, sha256)
+    assert _run_mamba_finished_request(manager, other, [32, 40], 32) == 0
+    tokens = list(first.all_token_ids) + [2] * 8
+    second = make_request("r2", tokens, block_size, sha256)
+    # Resumes from the first request's decode state at 64.
+    assert _run_mamba_finished_request(manager, second, [72, 80], 32) == 64
+
+    pool = manager.block_pool
+    free_blocks = pool.free_block_queue.get_all_free_blocks()
+
+    def position(req: Request, num_tokens: int) -> int:
+        block_hash = req.block_hashes[num_tokens // block_size - 1]
+        cached = pool.get_cached_block(block_hash, [1])
+        assert cached is not None
+        return free_blocks.index(cached[0])
+
+    # The root (the first prompt state, at 32) now outlives the states of a
+    # conversation that finished after the first request but before the second.
+    assert position(first, 32) > position(other, 32)
+    assert position(first, 32) > position(other, 64)
+
+
 def test_mamba_deprioritize_keeps_shared_prefix_junction():
     """Shared-prefix junction states keep normal LRU order even when multiple
     later turns advance past them."""
