@@ -159,7 +159,7 @@ class SnapshotNode:
 
 
 class _ReqState:
-    __slots__ = ("tip", "committing", "num_hit")
+    __slots__ = ("tip", "committing", "num_hit", "prompt_node")
 
     def __init__(
         self, tip: SnapshotNode | None, committing: bool, num_hit: int = 0
@@ -170,6 +170,52 @@ class _ReqState:
         self.committing = committing
         # Tokens of the request's local prefix-cache hit.
         self.num_hit = num_hit
+        # Hybrid: the request's deepest snapshot inside its prompt (its hit or
+        # one it committed), the base of a chain it starts.
+        self.prompt_node: SnapshotNode | None = None
+
+
+_FINISHED = (
+    RequestStatus.FINISHED_STOPPED,
+    RequestStatus.FINISHED_LENGTH_CAPPED,
+    RequestStatus.FINISHED_REPETITION,
+)
+
+
+class _Chain:
+    """A finished request's chain base, kept under its tip. A later request
+    continues the request if its prompt starts with the request's tokens, bar
+    a final stop token that a replay may render differently: block hashes are
+    chained, so equal hashes of the last full hash block mean an equal prefix,
+    and `tail_hash` covers the tokens past it."""
+
+    __slots__ = ("base", "num_tokens", "num_blocks", "last_hash", "tail_hash")
+
+    def __init__(self, base: BlockHash, request: Request, hash_block_size: int):
+        self.base = base
+        num_tokens = request.num_tokens
+        if request.status == RequestStatus.FINISHED_STOPPED:
+            num_tokens -= 1
+        k = min(len(request.block_hashes), num_tokens // hash_block_size)
+        self.num_tokens = num_tokens
+        self.num_blocks = k
+        self.last_hash = request.block_hashes[k - 1] if k else None
+        self.tail_hash = hash(
+            tuple(request.all_token_ids[k * hash_block_size : num_tokens])
+        )
+
+    def continued_by(self, request: Request, hash_block_size: int) -> bool:
+        prompt = request.prompt_token_ids
+        if prompt is None or request.num_prompt_tokens < self.num_tokens:
+            return False
+        k = self.num_blocks
+        if k and (
+            len(request.block_hashes) < k
+            or request.block_hashes[k - 1] != self.last_hash
+        ):
+            return False
+        tail = prompt[k * hash_block_size : self.num_tokens]
+        return hash(tuple(tail)) == self.tail_hash
 
 
 def _queued(block: KVCacheBlock) -> bool:
@@ -240,6 +286,12 @@ class SnapshotIndex:
         self.deprioritized: OrderedDict[SnapshotNode, None] = OrderedDict()
         # Hybrid tip chains by key, as `MambaManager._tips`.
         self.tips: dict[BlockHash, BlockHash | None] = {}
+        # Hybrid: chain records by the key of the tip a finished request left.
+        # A run of continuations (a tool loop) shares the first request's
+        # prompt snapshot as its base, which a next request that drops the
+        # run's model output (reasoning stripped at a new user message)
+        # resumes from; every finish in the run refreshes it.
+        self.chains: dict[BlockHash, _Chain] = {}
         self.clock = 0
         self.reqs: dict[str, _ReqState] = {}
         # Keys `_cover` added in this step: their block's KV is written by
@@ -524,6 +576,7 @@ class SnapshotIndex:
         # covers the rest); `commit` anchors the request's first snapshot.
         if (node := self._hit_node(hit, position)) is not None:
             self._move_pin(rs, node)
+            rs.prompt_node = node
 
     def _hit_node(
         self, hit: Sequence[Sequence[KVCacheBlock]], position: int
@@ -741,6 +794,8 @@ class SnapshotIndex:
                     self._pop_candidate(node)
             if self.hybrid:
                 self._move_pin(rs, node)
+                if p <= request.num_prompt_tokens:
+                    rs.prompt_node = node
             tip, pos0 = node, p
         if tip is not None:
             self._move_pin(rs, tip)
@@ -901,7 +956,8 @@ class SnapshotIndex:
         if rs is None:
             return
         if self.pending_group_ids:
-            self._deprioritize_superseded_state(request, rs)
+            base = self._refresh_chain_base(request, rs)
+            self._deprioritize_superseded_state(request, rs, base)
         if rs.tip is None:
             return
         if rs.tip.alive and not self.hybrid:
@@ -914,17 +970,42 @@ class SnapshotIndex:
             self.clock = clock
         self._unpin(rs.tip)
 
-    def _deprioritize_superseded_state(self, request: Request, rs: _ReqState) -> None:
+    def _refresh_chain_base(
+        self, request: Request, rs: _ReqState
+    ) -> SnapshotNode | None:
+        """Record a finished request's chain under its tip and refresh the
+        base: inherited if the request continues the request whose chain is
+        recorded under its hit, else its own prompt snapshot."""
+        if request.status not in _FINISHED or rs.tip is None or not rs.tip.alive:
+            return None
+        bs = self.hash_block_size
+        base = None
+        if rs.num_hit and (
+            (chain := self.chains.get(self._key(request.block_hashes, rs.num_hit)))
+            is not None
+            and chain.continued_by(request, bs)
+        ):
+            base = self.nodes.get(chain.base)
+        if base is None or not self._resumable(base):
+            base = rs.prompt_node
+        if base is None or not base.alive or request.prompt_token_ids is None:
+            return None
+        self.chains[rs.tip.key] = _Chain(base.key, request, bs)
+        if base is not rs.tip and not base.pins and self.eligible(base):
+            self._pop_candidate(base)
+            self._touch(base)
+            self.lru[base] = None
+        return base
+
+    def _deprioritize_superseded_state(
+        self, request: Request, rs: _ReqState, base: SnapshotNode | None
+    ) -> None:
         """`MambaManager._deprioritize_superseded_state` on snapshot keys: a
         finished request keeps its tip and the tip it resumed from (its
         fallback), and the snapshot that one resumed from is evicted first. A
         shared-prefix junction and a snapshot resumed from twice (a fork) stay
         in LRU order."""
-        if request.status not in (
-            RequestStatus.FINISHED_STOPPED,
-            RequestStatus.FINISHED_LENGTH_CAPPED,
-            RequestStatus.FINISHED_REPETITION,
-        ):
+        if request.status not in _FINISHED:
             return
         tips = self.tips
         hashes = request.block_hashes
@@ -941,6 +1022,7 @@ class SnapshotIndex:
         if (
             (prev := supersede_tip(tips, hit, tip)) is not None
             and (node := self.nodes.get(prev)) is not None
+            and node is not base
             and self.eligible(node)
         ):
             self._pop_candidate(node)
@@ -1055,6 +1137,7 @@ class SnapshotIndex:
     def _delete(self, node: SnapshotNode) -> int:
         node.alive = False
         del self.nodes[node.key]
+        self.chains.pop(node.key, None)
         self._pop_candidate(node)
         return self._reclaim(node, node.all_blocks())
 
@@ -1122,6 +1205,7 @@ class SnapshotIndex:
         self.lru.clear()
         self.deprioritized.clear()
         self.tips.clear()
+        self.chains.clear()
         self.reqs.clear()
         self.pending_states.clear()
 
@@ -1196,6 +1280,8 @@ class SnapshotIndex:
                 assert node.alive and self.nodes[node.key] is node
                 assert any(b.block_id == block_id for b in node.all_blocks())
         assert self.pending_group_ids or not (self.deprioritized or self.tips)
+        assert self.chains.keys() <= self.nodes.keys()
+        assert self.pending_group_ids or not self.chains
         assert all(node.alive for node in (*self.lru, *self.deprioritized))
         uses = [node.last_use for node in self.lru]
         assert uses == sorted(uses), "LRU out of recency order"

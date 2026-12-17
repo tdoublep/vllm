@@ -716,6 +716,62 @@ def test_superseded_turn_goes_first(layout: str):
     )
 
 
+def _tool_loop(scheduler: Scheduler, question: list[int]) -> list[Request]:
+    """A three-request tool loop: each prompt is the previous prompt and output
+    plus a tool result, so each request continues the one before."""
+    requests: list[Request] = []
+    tokens = question
+    for result in (2000, 3000, None):
+        request = _request(tokens, max_tokens=20)
+        _run(scheduler, request)
+        requests.append(request)
+        if result is not None:
+            tokens = list(request.all_token_ids) + list(range(result, result + 16))
+    return requests
+
+
+def _node_at(scheduler: Scheduler, request: Request, pos: int) -> SnapshotNode:
+    return _index(scheduler).nodes[request.block_hashes[pos // BS - 1]]
+
+
+def test_tool_loop_refreshes_its_first_prompt_snapshot():
+    """A next turn that drops a tool loop's output (a template that strips
+    reasoning at a new user message) resumes from the loop's first prompt
+    snapshot `s`. Every finish in the loop refreshes it, so it outlives the
+    loop's tool-call snapshot `t2`; without the refresh it would go right
+    after the superseded `t1`, before `t2` and the answer `a`."""
+    scheduler = _scheduler([_fa_group(), _mamba_group()], num_blocks=96)
+    b = _request(list(range(5000, 5037)), max_tokens=20)
+    _run(scheduler, b)
+    r1, r2, r3 = _tool_loop(scheduler, list(range(32)) + list(range(1000, 1017)))
+    labels = {
+        _node_at(scheduler, b, 32): "b",
+        _node_at(scheduler, r1, 48): "s",
+        _node_at(scheduler, r1, 64): "t1",
+        _node_at(scheduler, r2, 96): "t2",
+        _node_at(scheduler, r3, 128): "a",
+    }
+    assert _eviction_order(scheduler, labels) == ["t1", "b", "t2", "s", "a"]
+
+
+def test_tool_loop_chain_base():
+    """Each request of a tool loop records the loop's first prompt snapshot as
+    its chain base; a request that drops the loop's output is no continuation
+    and starts a chain at its own prompt snapshot."""
+    scheduler = _scheduler([_fa_group(), _mamba_group()], num_blocks=96)
+    index = _index(scheduler)
+    question = list(range(32)) + list(range(1000, 1017))
+    r1, r2, r3 = _tool_loop(scheduler, question)
+    s = _node_at(scheduler, r1, 48)
+    for request, tip in ((r1, 64), (r2, 96), (r3, 128)):
+        assert index.chains[_node_at(scheduler, request, tip).key].base == s.key
+    q2 = _request(question + list(range(4000, 4016)), max_tokens=20)
+    _run(scheduler, q2)
+    assert index.chains[_node_at(scheduler, q2, 80).key].base == (
+        _node_at(scheduler, q2, 64).key
+    )
+
+
 def test_fork_point_is_not_deprioritized():
     """A state two requests resumed from (a fork, `a1` -> `x2`, `y2`) stays in
     LRU order when a branch moves on (`x3`), as in block mode."""
