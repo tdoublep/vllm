@@ -43,6 +43,32 @@ if TYPE_CHECKING:
 # Sentinel value in `MambaManager._tips` marking a cached tip that has already
 # been extended once (retained as a one-turn rollback fallback).
 _FALLBACK_TIP: Final = BlockHash(b"")
+_FINISHED_NORMALLY: Final = frozenset(
+    (
+        RequestStatus.FINISHED_STOPPED,
+        RequestStatus.FINISHED_LENGTH_CAPPED,
+        RequestStatus.FINISHED_REPETITION,
+    )
+)
+# How many trailing output tokens `decode_state_cache_token_ids` is checked in.
+_DECODE_STATE_CHECK_WINDOW: Final = 8
+
+
+def _caches_decode_state(request: Request) -> bool:
+    """Whether a finished request's output state may be reused by a follow-up.
+    Preempted and aborted requests always keep it."""
+    params = request.sampling_params
+    if (
+        params is None
+        or params.decode_state_caching == "always"
+        or request.status not in _FINISHED_NORMALLY
+    ):
+        return True
+    if params.decode_state_caching == "never":
+        return False
+    end_ids = params.decode_state_cache_token_ids or ()
+    tail = request.output_token_ids[-_DECODE_STATE_CHECK_WINDOW:]
+    return any(t in end_ids for t in tail)
 
 
 class SingleTypeKVCacheManager(ABC):
@@ -2880,7 +2906,7 @@ class MambaManager(SingleTypeKVCacheManager):
     def cache_blocks_on_free(self, request: Request) -> None:
         """Cache the held latest decode-crossed boundary state and deprioritize
         superseded states."""
-        if self.keep_decode_resume_state:
+        if self.keep_decode_resume_state and _caches_decode_state(request):
             blocks = self.req_to_blocks.get(request.request_id, [])
             idx = self._decode_resume_block_idx(
                 request.request_id,
@@ -2923,11 +2949,7 @@ class MambaManager(SingleTypeKVCacheManager):
     def _deprioritize_superseded_state(self, request: Request) -> None:
         hit_hash = self._req_hit.pop(request.request_id, None)
         tip = self._req_tip.pop(request.request_id, None)
-        if request.status not in (
-            RequestStatus.FINISHED_STOPPED,
-            RequestStatus.FINISHED_LENGTH_CAPPED,
-            RequestStatus.FINISHED_REPETITION,
-        ):
+        if request.status not in _FINISHED_NORMALLY:
             return
 
         pool = self.block_pool

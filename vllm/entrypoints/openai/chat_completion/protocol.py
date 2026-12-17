@@ -571,6 +571,18 @@ class ChatCompletionRequest(OpenAIBaseModel):
         ),
     )
 
+    decode_state_caching: Literal["always", "if_tool_call", "never"] | None = Field(
+        default=None,
+        description=(
+            "Whether to cache the Mamba state at the end of the output when "
+            "the request finishes, for hybrid models with prefix caching. "
+            "`if_tool_call` caches it only if one of the last output tokens "
+            "is in `decode_state_cache_token_ids`. Chat completions choose "
+            "this from the chat template when unset; otherwise `always`."
+        ),
+    )
+    decode_state_cache_token_ids: list[int] | None = None
+
     repetition_detection: RepetitionDetectionParams | None = Field(
         default=None,
         description="Parameters for detecting repetitive N-gram patterns "
@@ -835,6 +847,8 @@ class ChatCompletionRequest(OpenAIBaseModel):
             skip_clone=True,  # Created fresh per request, safe to skip clone
             repetition_detection=self.repetition_detection,
             routed_experts_prompt_start=self.routed_experts_prompt_start,
+            decode_state_caching=self.decode_state_caching or "always",
+            decode_state_cache_token_ids=self.decode_state_cache_token_ids,
         )
 
     @model_validator(mode="before")

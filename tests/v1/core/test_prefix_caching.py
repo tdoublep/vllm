@@ -7024,6 +7024,57 @@ def test_mamba_sparse_retention_caches_decode_resume_state_on_free(lookahead):
     assert [len(blocks) for blocks in computed_blocks.blocks] == [6, 6]
 
 
+@pytest.mark.parametrize(
+    "rule,last_token,status,cached",
+    [
+        ("always", 155, RequestStatus.FINISHED_STOPPED, True),
+        ("never", 155, RequestStatus.FINISHED_STOPPED, False),
+        ("never", 155, RequestStatus.FINISHED_LENGTH_CAPPED, False),
+        ("if_tool_call", 999, RequestStatus.FINISHED_STOPPED, True),
+        ("if_tool_call", 155, RequestStatus.FINISHED_STOPPED, False),
+        # A preempted request is freed while running and resumes from it.
+        ("never", 155, RequestStatus.RUNNING, True),
+        ("never", 155, RequestStatus.FINISHED_ABORTED, True),
+    ],
+)
+def test_mamba_decode_state_caching_rule(rule, last_token, status, cached):
+    """`decode_state_caching` decides whether a normally finished request
+    caches its output-end Mamba state."""
+    block_size = 16
+    kv_cache_config = _make_hybrid_kv_cache_config(block_size, 200, ["full", "mamba"])
+    manager = make_kv_cache_manager(
+        kv_cache_config,
+        max_model_len=8192,
+        enable_caching=True,
+        hash_block_size=block_size,
+        retention_interval=0,
+    )
+    params = SamplingParams(
+        max_tokens=100,
+        decode_state_caching=rule,
+        decode_state_cache_token_ids=[999] if rule == "if_tool_call" else None,
+    )
+    prompt = [i for i in range(3) for _ in range(block_size)] + [3] * 4
+    req = make_request("0", prompt, block_size, sha256, sampling_params=params)
+    assert manager.allocate_slots(req, len(prompt)) is not None
+    req.num_computed_tokens = len(prompt)
+    for token in [*range(100, 155), last_token]:
+        req.append_output_token_ids(token)
+        assert manager.allocate_slots(req, 1) is not None
+        req.num_computed_tokens += 1
+
+    pool = manager.block_pool
+    req.status = status
+    manager.free(req)
+    cached_blocks = {
+        i
+        for i, block_hash in enumerate(req.block_hashes)
+        if pool.get_cached_block(block_hash, kv_cache_group_ids=[1])
+    }
+    # Block 5 holds the state at 96, the last boundary the output crossed.
+    assert cached_blocks == ({5} if cached else set())
+
+
 @pytest.mark.parametrize("lookahead", [0, 1])
 @pytest.mark.parametrize("fa_block_size,dcp", [(16, 1), (16, 8), (128, 1)])
 def test_mamba_decode_retains_only_latest_common_boundary(

@@ -8,7 +8,7 @@ import math
 from dataclasses import field
 from enum import Enum, IntEnum
 from functools import cached_property
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import msgspec
 import numpy as np
@@ -440,6 +440,12 @@ class SamplingParams(
     _detokenize_logprobs: bool = True
 
     skip_reading_prefix_cache: bool | None = None
+    decode_state_caching: Literal["always", "if_tool_call", "never"] = "always"
+    """When the request finishes, whether to cache the Mamba state at the end
+    of its output for reuse by a follow-up prompt. `if_tool_call` caches it
+    only if one of the last output tokens is in
+    `decode_state_cache_token_ids`."""
+    decode_state_cache_token_ids: list[int] | None = None
     thinking_token_budget: int | None = None
     """Maximum number of tokens allowed for thinking operations."""
 
@@ -501,6 +507,8 @@ class SamplingParams(
         repetition_detection: RepetitionDetectionParams | None = None,
         logprob_token_ids: list[int] | None = None,
         routed_experts_prompt_start: int = 0,
+        decode_state_caching: Literal["always", "if_tool_call", "never"] = "always",
+        decode_state_cache_token_ids: list[int] | None = None,
         # Debugging / RL-specific parameters.
         trace_decode_token_ids: list[int] | None = None,
     ) -> "SamplingParams":
@@ -569,6 +577,8 @@ class SamplingParams(
             skip_clone=skip_clone,
             repetition_detection=repetition_detection,
             routed_experts_prompt_start=routed_experts_prompt_start,
+            decode_state_caching=decode_state_caching,
+            decode_state_cache_token_ids=decode_state_cache_token_ids,
             trace_decode_token_ids=trace_decode_token_ids,
         )
 
@@ -676,6 +686,15 @@ class SamplingParams(
 
     def _verify_args(self) -> None:
         _verify_num_sequences(self.n, "n")
+        if (
+            self.decode_state_caching == "if_tool_call"
+            and not self.decode_state_cache_token_ids
+        ):
+            raise VLLMValidationError(
+                "decode_state_caching='if_tool_call' requires "
+                "decode_state_cache_token_ids.",
+                parameter="decode_state_cache_token_ids",
+            )
         if self.extra_args:
             self._verify_extra_args()
         if not -2.0 <= self.presence_penalty <= 2.0:

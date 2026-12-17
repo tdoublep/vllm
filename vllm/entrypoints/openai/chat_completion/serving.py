@@ -26,6 +26,7 @@ from vllm.entrypoints.generate.base.serving import (
     clamp_prompt_logprobs,
     format_token_id_placeholder,
 )
+from vllm.entrypoints.openai.chat_completion.decode_state import DecodeStateCaching
 from vllm.entrypoints.openai.chat_completion.message_assembly import (
     assemble_chat_message_fields,
     get_chat_response_role,
@@ -166,6 +167,12 @@ class OpenAIServingChat(GenerateBaseServing):
             tokenizer=self.renderer.tokenizer,
         )
         self.exclude_tools_when_tool_choice_none = exclude_tools_when_tool_choice_none
+        self.decode_state_caching = (
+            DecodeStateCaching(self.renderer)
+            if self.model_config.is_hybrid
+            and engine_client.vllm_config.cache_config.enable_prefix_caching
+            else None
+        )
 
         self.enable_prompt_tokens_details = enable_prompt_tokens_details
         self.enable_force_include_usage = enable_force_include_usage
@@ -365,6 +372,10 @@ class OpenAIServingChat(GenerateBaseServing):
                     max_tokens,
                     self.default_sampling_params,
                 )
+                if self.decode_state_caching is not None:
+                    await self.decode_state_caching.apply(
+                        request, sampling_params, parser
+                    )
 
             self._log_inputs(
                 sub_request_id,
