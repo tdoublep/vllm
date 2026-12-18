@@ -45,6 +45,9 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
 from vllm.entrypoints.openai.chat_completion.stream_processor import (
     ChatStreamProcessor,
 )
+from vllm.entrypoints.openai.chat_completion.template_reasoning import (
+    TemplateReasoning,
+)
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.protocol import (
     CompletionTokenUsageInfo,
@@ -166,6 +169,15 @@ class OpenAIServingChat(GenerateBaseServing):
             tokenizer=self.renderer.tokenizer,
         )
         self.exclude_tools_when_tool_choice_none = exclude_tools_when_tool_choice_none
+        # Only snapshot prefix caching on hybrid models reads `prior_reasoning`.
+        self.template_reasoning: TemplateReasoning | None = None
+        if self.model_config.is_hybrid:
+            cache_config = engine_client.vllm_config.cache_config
+            if (
+                cache_config.enable_prefix_caching
+                and cache_config.prefix_caching_mode == "snapshot"
+            ):
+                self.template_reasoning = TemplateReasoning(self.renderer)
 
         self.enable_prompt_tokens_details = enable_prompt_tokens_details
         self.enable_force_include_usage = enable_force_include_usage
@@ -370,6 +382,10 @@ class OpenAIServingChat(GenerateBaseServing):
                     max_tokens,
                     self.default_sampling_params,
                 )
+                if self.template_reasoning is not None:
+                    await self.template_reasoning.apply(
+                        request, sampling_params, parser
+                    )
 
             self._log_inputs(
                 sub_request_id,

@@ -716,13 +716,18 @@ def test_superseded_turn_goes_first(layout: str):
     )
 
 
-def _tool_loop(scheduler: Scheduler, question: list[int]) -> list[Request]:
+_DROPS = "dropped_at_user"
+
+
+def _tool_loop(
+    scheduler: Scheduler, question: list[int], prior_reasoning: str | None = _DROPS
+) -> list[Request]:
     """A three-request tool loop: each prompt is the previous prompt and output
     plus a tool result, so each request continues the one before."""
     requests: list[Request] = []
     tokens = question
     for result in (2000, 3000, None):
-        request = _request(tokens, max_tokens=20)
+        request = _request(tokens, max_tokens=20, prior_reasoning=prior_reasoning)
         _run(scheduler, request)
         requests.append(request)
         if result is not None:
@@ -734,16 +739,28 @@ def _node_at(scheduler: Scheduler, request: Request, pos: int) -> SnapshotNode:
     return _index(scheduler).nodes[request.block_hashes[pos // BS - 1]]
 
 
-def test_tool_loop_refreshes_its_first_prompt_snapshot():
+@pytest.mark.parametrize(
+    "prior_reasoning,order",
+    [
+        (_DROPS, ["t1", "b", "t2", "s", "a"]),
+        (None, ["t1", "b", "s", "t2", "a"]),
+        ("kept", ["t1", "b", "s", "t2", "a"]),
+    ],
+)
+def test_tool_loop_refreshes_its_first_prompt_snapshot(prior_reasoning, order):
     """A next turn that drops a tool loop's output (a template that strips
     reasoning at a new user message) resumes from the loop's first prompt
     snapshot `s`. Every finish in the loop refreshes it, so it outlives the
     loop's tool-call snapshot `t2`; without the refresh it would go right
-    after the superseded `t1`, before `t2` and the answer `a`."""
+    after the superseded `t1`, before `t2` and the answer `a`. Only requests
+    whose template drops reasoning there refresh it: if the template keeps
+    reasoning or is unknown, the order is plain LRU and no chain is kept."""
     scheduler = _scheduler([_fa_group(), _mamba_group()], num_blocks=96)
     b = _request(list(range(5000, 5037)), max_tokens=20)
     _run(scheduler, b)
-    r1, r2, r3 = _tool_loop(scheduler, list(range(32)) + list(range(1000, 1017)))
+    r1, r2, r3 = _tool_loop(
+        scheduler, list(range(32)) + list(range(1000, 1017)), prior_reasoning
+    )
     labels = {
         _node_at(scheduler, b, 32): "b",
         _node_at(scheduler, r1, 48): "s",
@@ -751,7 +768,8 @@ def test_tool_loop_refreshes_its_first_prompt_snapshot():
         _node_at(scheduler, r2, 96): "t2",
         _node_at(scheduler, r3, 128): "a",
     }
-    assert _eviction_order(scheduler, labels) == ["t1", "b", "t2", "s", "a"]
+    assert bool(_index(scheduler).chains) == (prior_reasoning == _DROPS)
+    assert _eviction_order(scheduler, labels) == order
 
 
 def test_tool_loop_chain_base():
@@ -765,7 +783,9 @@ def test_tool_loop_chain_base():
     s = _node_at(scheduler, r1, 48)
     for request, tip in ((r1, 64), (r2, 96), (r3, 128)):
         assert index.chains[_node_at(scheduler, request, tip).key].base == s.key
-    q2 = _request(question + list(range(4000, 4016)), max_tokens=20)
+    q2 = _request(
+        question + list(range(4000, 4016)), max_tokens=20, prior_reasoning=_DROPS
+    )
     _run(scheduler, q2)
     assert index.chains[_node_at(scheduler, q2, 80).key].base == (
         _node_at(scheduler, q2, 64).key

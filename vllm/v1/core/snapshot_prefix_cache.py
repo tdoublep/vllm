@@ -286,11 +286,12 @@ class SnapshotIndex:
         self.deprioritized: OrderedDict[SnapshotNode, None] = OrderedDict()
         # Hybrid tip chains by key, as `MambaManager._tips`.
         self.tips: dict[BlockHash, BlockHash | None] = {}
-        # Hybrid: chain records by the key of the tip a finished request left.
-        # A run of continuations (a tool loop) shares the first request's
-        # prompt snapshot as its base, which a next request that drops the
-        # run's model output (reasoning stripped at a new user message)
-        # resumes from; every finish in the run refreshes it.
+        # Hybrid: chain records by the key of the tip a finished request left,
+        # for requests whose template drops reasoning at each new user message
+        # (`prior_reasoning == "dropped_at_user"`). A run of continuations (a
+        # tool loop) shares the first request's prompt snapshot as its base,
+        # which the next question resumes from; every finish in the run
+        # refreshes it.
         self.chains: dict[BlockHash, _Chain] = {}
         self.clock = 0
         self.reqs: dict[str, _ReqState] = {}
@@ -975,8 +976,18 @@ class SnapshotIndex:
     ) -> SnapshotNode | None:
         """Record a finished request's chain under its tip and refresh the
         base: inherited if the request continues the request whose chain is
-        recorded under its hit, else its own prompt snapshot."""
-        if request.status not in _FINISHED or rs.tip is None or not rs.tip.alive:
+        recorded under its hit, else its own prompt snapshot. Only when the
+        chat template drops reasoning at each new user message: a next
+        question then resumes from the base. When it keeps reasoning, every
+        request continues the last, and the base (the conversation's first
+        prompt snapshot) is never resumed from."""
+        if (
+            request.status not in _FINISHED
+            or rs.tip is None
+            or not rs.tip.alive
+            or request.sampling_params is None
+            or request.sampling_params.prior_reasoning != "dropped_at_user"
+        ):
             return None
         bs = self.hash_block_size
         base = None
