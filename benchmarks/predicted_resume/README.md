@@ -18,8 +18,9 @@ Every arm ran with `VLLM_USE_RUST_FRONTEND=0`.
 | `chat_bench.py` | Q&A tool loop over `/v1/chat/completions` with two tools; assistant messages are sent back as returned |
 | `make_traces.py` | builds `traces.json` from `semianalysisai/cc-traces-weka-062126-256k` |
 | `prompts.py`, `replay.py` | Claude Code trace replay over `/v1/completions`, with model outputs spliced into later prompts |
-| `tables.py` | the PR's tables from `results/` (`python tables.py results`) |
-| `results/<run>/` | `requests.jsonl` (one row per request) and, for `chat_bench.py`, `summary.json` |
+| `tables.py` | the PR's tables 1–4 from `results/` (`python tables.py results`) |
+| `agentx_tables.py` | the PR's table 5 from `results/x-*` (`python agentx_tables.py results`) |
+| `results/<run>/` | `requests.jsonl` (one row per request) and, for `chat_bench.py`, `summary.json`; for AgentX runs (`x-*`), AgentX's `profile_export_aiperf.json` and `profile_export_console.txt` |
 
 Run names are `<model q|s>-<client>-<mode>-<memory>-<build>[-<repeat>]`. Builds are `main`,
 `pr73684` and `new` (this PR). Model `q` is Qwen4-35B-A3B, `s` is Nemotron-3-Super-120B-A12B-FP8.
@@ -72,3 +73,22 @@ python replay.py --url http://127.0.0.1:8000 --model Qwen/Qwen4-35B-A3B --conc 1
 
 `--prior-reasoning` was passed only to the PR build. With `chat_bench.py`, the PR's frontend sets
 the field from the chat template itself.
+
+## AgentX (table 5)
+
+Setup as in vllm#73684: `agentx-harness==1.0.14`, 28 users, full KV cache, 30 min, 3 runs per arm,
+the four arms side by side on one node, with the GPU placement rotated between repeats. Runs are
+`x-<arm>-r<repeat>`; arm `new-ad` is this PR with the client setting `prior_reasoning`.
+
+```bash
+VLLM_USE_RUST_FRONTEND=0 vllm serve Qwen/Qwen4-35B-A3B --max-model-len 262144 \
+  --enable-prefix-caching --gpu-memory-utilization 0.90 --language-model-only \
+  --enable-prompt-tokens-details --max-num-seqs 256 --trust-remote-code
+
+agentx profile --url http://127.0.0.1:8000 --endpoint /v1/chat/completions \
+  --model Qwen/Qwen4-35B-A3B --tokenizer <Qwen4-35B-A3B snapshot>/tokenizer-compat \
+  --public-dataset semianalysis_cc_traces_weka_062126_256k --concurrency 28 \
+  --benchmark-duration 1800 --trace-idle-gap-cap-seconds 60 --random-seed 0 \
+  --output-artifact-dir ./aiperf_artifacts --ui none
+# arm new-ad only: add --extra-inputs prior_reasoning:always_dropped
+```
