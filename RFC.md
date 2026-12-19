@@ -135,7 +135,7 @@ A tool call is detected as one of `tool_call_end_token_ids` among the last few o
 
 For the attention KV blocks the request holds (all models):
 
-| Label | Up to the end of the tool loop's first prompt | Rest of the prompt | Output |
+| Label | Tool loop's first prompt | Rest of the prompt | Output |
 |---|---|---|---|
 | `None`, `always` | normal LRU | normal LRU | normal LRU |
 | `never` | normal LRU | normal LRU | deprioritized |
@@ -146,12 +146,12 @@ For a request that is not part of a longer tool loop, the tool loop's first prom
 
 For the Mamba states (hybrid models):
 
-| Label | Prompt state | Output state | Tool loop's first prompt state |
+| Label | Tool loop's first prompt state | Prompt state | Output state |
 |---|---|---|---|
-| `None`, `always` | refreshed | normal LRU | – |
-| `never` | refreshed | deprioritized | – |
-| `within_tool_loop`, tool call | deprioritized once an output state exists | normal LRU | refreshed, never deprioritized |
-| `within_tool_loop`, final answer | deprioritized | deprioritized | refreshed, never deprioritized |
+| `None`, `always` | – | refreshed | normal LRU |
+| `never` | – | refreshed | deprioritized |
+| `within_tool_loop`, tool call | refreshed, never deprioritized | deprioritized once an output state exists | normal LRU |
+| `within_tool_loop`, final answer | refreshed, never deprioritized | deprioritized | deprioritized |
 
 - Within a tool loop, the output state supersedes the request's prompt state: the next request resumes from the output state, so the prompt state is deprioritized.
 - The prompt state is freed once decode moves past it, so at finish it has aged by the whole decode. Refreshing it matters because it is the resume point when the output crosses no block boundary, and for retries and edits.
