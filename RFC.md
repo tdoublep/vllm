@@ -1,41 +1,41 @@
-# [RFC]: Chat-template-aware prefix-cache retention
+# [RFC]: Reasoning-aware prefix-cache retention
 
 ### Motivation.
 
 In a multi-turn chat or agent session, the next request reuses the cached prefix only as far as its prompt repeats the earlier request token for token. How far that is depends on two things the KV cache manager does not know:
 
-- **the chat template**: whether the next prompt re-renders the earlier output, including its reasoning, verbatim;
+- **what happens to earlier reasoning**: whether the next prompt repeats the earlier output, including its reasoning, verbatim. The chat template decides this when the server renders the conversation; a client that builds its own prompts, or rewrites its history before sending it, decides it itself;
 - **how the output ended**: with a tool call (the next prompt adds a tool result, and the *tool loop* continues) or with a final answer (the next prompt adds a new user message). A tool loop is the run of requests that answers one user message.
 
-| Chat template | Output ends in | Next request reuses the cache up to |
+| Earlier reasoning in the next prompt | Output ends in | Next request reuses the cache up to |
 |---|---|---|
 | keeps reasoning | anything | the end of the output |
 | drops reasoning at each new user message | tool call | the end of the output |
 | drops reasoning at each new user message | final answer | the end of the prompt of the tool loop's **first** request |
 | always drops reasoning | anything | the end of the request's own prompt |
 
-Qwen3, Qwen4 with `preserve_thinking: false` and Nemotron-3 (default `truncate_history_thinking: true`) drop reasoning at each new user message. Trace replays and agent harnesses that send recorded responses instead of the model's outputs behave like a template that always drops it.
+Qwen3, Qwen4 with `preserve_thinking: false` and Nemotron-3 (default `truncate_history_thinking: true`) have templates that drop reasoning at each new user message. Clients can drop it regardless of the template: agent harnesses that strip reasoning from their history, compact it, or resend recorded responses instead of the model's outputs (as trace replays do) never repeat it.
 
 Everything cached past that point can never be hit, but LRU eviction cannot tell. Under memory pressure this wastes cache in two ways.
 
-**1. Unreachable output is kept, on every model.** After a final answer under a template that drops reasoning, all KV the tool loop added past its first prompt is unreachable: every reasoning, tool-call and answer token. These blocks were freed most recently, so they outlive other sessions' older prefixes that would still be hit. On a dense model this is the whole output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV plus its Mamba states.
+**1. Unreachable output is kept, on every model.** After a final answer, when reasoning is dropped at each new user message, all KV the tool loop added past its first prompt is unreachable: every reasoning, tool-call and answer token. These blocks were freed most recently, so they outlive other sessions' older prefixes that would still be hit. On a dense model this is the whole output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV plus its Mamba states.
 
 **2. The resume point is evicted, on hybrid models.** A hybrid model can resume only where a Mamba state was cached. With the default `prefix_cache_retention_interval=0`, each request caches at most two per Mamba group: the **prompt state** at the last block boundary of the prompt, and the **output state** at the last block boundary of the output. After a final answer the next question resumes from the tool loop's first prompt state. That state is the loop's oldest, and LRU evicts it before the next question arrives. The next question then recomputes the whole tool loop back to the last state that survived, often a shared system prompt or document. Dense models do not have this problem: every block is a resume point, and each request of the loop hits the shared prefix and refreshes it.
 
 Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 now proposes as the default on supported layouts, also orders evictions by recency and has the same blind spot.
 
-The server knows the chat template, and the engine sees how the output ended. Today neither reaches the KV cache manager.
+The client knows what it will do with the reasoning, the server knows the chat template, and the engine sees how the output ended. Today none of this reaches the KV cache manager.
 
 ### Proposed Change.
 
 **1. Two request fields**, in `SamplingParams` and accepted as vLLM extensions on `/v1/chat/completions` and `/v1/completions`:
 
-- `prior_reasoning: Literal["kept", "dropped_at_user", "always_dropped"] | None`: how the next prompt will render this request's output. `None` means unknown.
+- `prior_reasoning: Literal["kept", "dropped_at_user", "always_dropped"] | None`: whether later prompts repeat this request's output, reasoning included, verbatim: always (`kept`), within the tool loop but not after a new user message (`dropped_at_user`), or never (`always_dropped`). `None` means unknown.
 - `tool_call_end_token_ids: list[int] | None`: the token(s) that end a tool call for this request's tool parser (for example `</tool_call>`). `[]` means the request has no tools, so every output is a final answer. `None` means unknown, which is treated as a tool call.
 
-Both describe the template and the request, not the model or the cache, so the same fields serve every model and both prefix-caching modes. A client can set them itself (needed on `/v1/completions`, where the server sees no template). Unset fields mean today's behaviour.
+Both state facts about the conversation, not cache instructions, so the same fields serve every model and both prefix-caching modes. **The client is the primary source**: it knows how it builds later prompts, including on `/v1/completions`, where the server sees no template. Unset fields mean today's behaviour.
 
-**2. The chat frontend fills them in** when prefix caching is enabled, unless the client set them:
+**2. The chat frontend supplies a default** from the chat template when prefix caching is enabled and the client set nothing. This makes the common case (a client that sends its history back unchanged) work without client changes:
 
 - `prior_reasoning`: render a short probe conversation, and its tool-result and new-user-message follow-ups, through the model's renderer, and check whether the earlier reasoning and answer reappear verbatim. This runs once per chat template, `chat_template_kwargs` and `reasoning_effort`, and the result is cached. It goes through the renderer rather than Jinja, because some models (Qwen4) use a native encoder.
 - `tool_call_end_token_ids`: from the tool parser's end marker (a new `Parser.tool_call_end_token`).
@@ -91,7 +91,7 @@ Changes vs main. Main: 8.47 M computed prompt tokens, mean TTFT 0.453 s. Two run
 
 Changes vs main. Main: 25.58 M computed prompt tokens, mean TTFT for user turns 0.877 s.
 
-**Block-based lookup, AgentX on the Claude Code traces.** 28 users, full KV cache, three runs per arm. AgentX sends recorded responses, so `always_dropped` describes this traffic, but the template check reads Qwen4's default template as `kept`.
+**Block-based lookup, AgentX on the Claude Code traces.** 28 users, full KV cache, three runs per arm. AgentX sends recorded responses, so `always_dropped` describes this traffic, but the template check reads Qwen4's default template as `kept`. This is the case for a client-set label: only the client knows it rewrites its history.
 
 | Build | Total tokens per second | P90 interactivity | Mean TTFT |
 |---|---|---|---|
@@ -115,7 +115,7 @@ Changes vs main. Two runs per arm, which differ by up to 5.2%, so all builds are
 | Build | Computed prompt tokens | Share of prompt tokens from cache, new questions |
 |---|---|---|
 | #74749 | baseline | 0.199 |
-| #74749 + template-aware refresh | **−16.7%** | **0.366** |
+| #74749 + refresh gated on the label | **−16.7%** | **0.366** |
 
 #74749: 7.41 M computed prompt tokens.
 
@@ -132,9 +132,9 @@ _To fill in._
 **Questions for reviewers**
 
 1. **Where the fields live.** Neither is a sampling parameter. Should they go in `SamplingParams` (as in #75697), or in a separate per-request cache hint that the KV cache manager reads?
-2. **Field shape.** `prior_reasoning` states a fact about the template, not a cache instruction, so clients can set it without knowing cache internals, and the engine can change its policy per model and mode. Is that the right level, or should clients state where the next request will resume?
-3. **Detection by probing.** Rendering a probe conversation is cheap and cached but heuristic. Alternatives: a per-model declaration (for example in the reasoning parser), or client-only. A wrong `dropped_at_user` label on traffic that does repeat outputs cost up to 8% more recompute than main in simulation; a wrong `kept` costs nothing, because `kept` is a no-op.
-4. **Clients that rewrite history.** The template check describes the template, not the client. Agent harnesses that resend recorded responses (AgentX above) need to set `always_dropped` themselves. Is that acceptable, or should the server learn from observed hits?
+2. **Field shape.** `prior_reasoning` states a fact about the conversation, not a cache instruction, so clients can set it without knowing cache internals, and the engine can change its policy per model and mode. Is that the right level, or should clients state where the next request will resume?
+3. **Server-side default by probing.** Rendering a probe conversation is cheap and cached but heuristic. Alternatives: a per-model declaration (for example in the reasoning parser), or no server-side default at all (client-set only). A wrong `dropped_at_user` label on traffic that does repeat outputs cost up to 8% more recompute than main in simulation; a wrong `kept` costs nothing, because `kept` is a no-op.
+4. **Learning instead of declaring.** Should the server also infer the label from observed hits when neither the client nor the template check provides one?
 5. **Rust frontend.** `vllm serve` now uses the Rust frontend by default, which forwards neither field. It needs a pass-through first, so client-set values are not silently dropped, and then the template check through its chat renderer. Who should own that?
 6. **Snapshot mode first?** With #74749 proposed as the default on supported layouts, should the rule land in its `SnapshotIndex` first, with the block-based version following, or in parallel?
 7. **Dense models with the block-based lookup.** Part (a) would mean deprioritizing an unreachable output's KV blocks at finish, which only needs the tool loop's start position. Is that worth doing there, or should dense models get it only through snapshot mode?
@@ -142,7 +142,7 @@ _To fill in._
 **Alternatives considered**
 
 - **Skip caching unreachable output** instead of deprioritizing it. Rejected: deprioritizing never loses a hit and still serves retries.
-- **Refresh the tool loop's first prompt state without template knowledge.** In snapshot mode it reduced computed prompt tokens by 17% under a template that drops reasoning at user messages, but increased them by 11% under one that keeps reasoning, where nothing resumes from that state.
+- **Refresh the tool loop's first prompt state without the label.** In snapshot mode it reduced computed prompt tokens by 17% when reasoning was dropped at user messages, but increased them by 11% when it was kept, where nothing resumes from that state.
 - **Cost guards** on keeping the tool loop's first prompt state (keep it only if the next-older cached state is far enough back): no gain in simulation, so dropped.
 - **Related work, different mechanism:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or how they are ordered, but none uses how the next prompt will render the output.
 
@@ -160,7 +160,7 @@ Each PR is a no-op unless the field is set, and each adds a field together with 
 
 1. **`prior_reasoning` and `always_dropped`.** The field, client-set only, on both endpoints. In `MambaManager`: refresh the prompt state and deprioritize the output state at finish. Evidence: AgentX with the client setting `always_dropped` (+15.7% throughput vs main) and trace replay with recorded responses (−28% computed prompt tokens). It settles the field's name and values on the smallest change.
 2. **`dropped_at_user`.** `tool_call_end_token_ids`, tool-loop tracking in the superseded-state table, and keeping the loop's first prompt state. Evidence: trace replay with the client setting the field (−20% computed prompt tokens).
-3. **Python frontend detection.** The probe check and `Parser.tool_call_end_token`. Turns 1–2 on without client changes. Evidence: the Q&A tool loop (−33%).
-4. **Rust frontend.** Forward the fields (after 1), then detection (after 3).
+3. **Python frontend default.** The probe check and `Parser.tool_call_end_token`. Turns 1–2 on for clients that set nothing. Evidence: the Q&A tool loop (−33%).
+4. **Rust frontend.** Forward the fields (after 1), then the template default (after 3).
 5. **Snapshot mode** (after #74749): parts (a) and (b) in `SnapshotIndex`, for hybrid and dense models.
 6. **Unknown label** ([#73684](https://github.com/vllm-project/vllm/pull/73684)): refresh the prompt state at finish when no label is set. Independent of 1–5; it is the only piece that helps deployments that set no label, including all Rust-frontend ones until 4 lands.
