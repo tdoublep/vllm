@@ -44,7 +44,7 @@ request 3  sys user1 call1 result1 answer2 user2 │ …
            ═════════  common prefix: request 1's prompt
 ```
 
-#### Earlier reasoning in popular chat templates
+#### Do popular chat templates keep reasoning?
 
 Popular models differ, even within one family:
 
