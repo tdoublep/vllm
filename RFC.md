@@ -2,7 +2,7 @@
 
 ### Motivation.
 
-In multi-turn chat and agent sessions, how much of each prompt prefix caching can serve depends on the chat template and on tool calls, and the KV cache manager knows neither.
+In multi-turn chat and agent sessions, how much of each prompt the prefix cache can serve depends on the chat template and on tool calls, and the KV cache manager knows neither.
 
 #### Tool loops
 
