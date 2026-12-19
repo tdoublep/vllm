@@ -60,7 +60,7 @@ LRU ranks cached content by recency. When each prompt repeats the previous reque
 
 When later prompts drop reasoning, LRU can evict needed content before unreachable content under memory pressure. The newest content is the output past the next request's common prefix, and it can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
 
-On hybrid models, the oldest content can also be what the next request needs. A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. For example, a tool loop of three requests caches these Mamba states, from first to last:
+On hybrid models, the oldest content can also be what the next request actually needs. A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. For example, a tool loop of three requests caches these Mamba states, from first to last:
 
 ```
 tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
@@ -96,6 +96,8 @@ The fields describe the conversation, not the cache, so they apply to every mode
 - **deprioritizes unreachable output** (all models): everything it cached past the next request's common prefix;
 - **refreshes the prompt state the next request may resume from** (hybrid models): the tool loop's first prompt state after a `within_tool_loop` final answer, otherwise the request's own.
 
+The rule is the same under block-based lookup (main today) and snapshot mode (#74749).
+
 *Deprioritize* moves blocks to the evict-first end of the free queue, right after uncached blocks. *Refresh* moves them to the evict-last end, as if just freed.
 
 A tool call is detected as one of `tool_call_end_token_ids` among the last few output tokens, at constant cost. Tool loops are tracked in the existing superseded-state table (#69626): a request continues the previous one if its prompt starts with that request's prompt and output.
@@ -116,9 +118,7 @@ For the Mamba states (hybrid models):
 - `always` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the prompt state under `always` increased recompute in simulation.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim, whatever the template.
 
-**4. Scope.** The fields and the template default are shared. The rule is implemented once per prefix-caching mode. Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need the rule in both modes.
-
-**5. Simulated gains.** To illustrate the potential, we drove vLLM's real `KVCacheManager`, with no model, through recorded Claude Code agent traces: 16 sessions and 8,000 requests. Later prompts repeat or drop earlier outputs as each label says. The cache holds 1.3×, 1.6× or 2.0× the peak memory of the running requests on main, so cached history competes for the rest. Each cell is the change in recomputed prompt tokens against main, for the draft implementation in #75697 (negative is better).
+**4. Simulated gains.** To illustrate the potential, we drove vLLM's real `KVCacheManager`, with no model, through recorded Claude Code agent traces: 16 sessions and 8,000 requests. Later prompts repeat or drop earlier outputs as each label says. The cache holds 1.3×, 1.6× or 2.0× the peak memory of the running requests on main, so cached history competes for the rest. Each cell is the change in recomputed prompt tokens against main, for the draft implementation in #75697 (negative is better).
 
 Outputs repeated verbatim (`always`):
 
@@ -144,7 +144,7 @@ Recorded responses, outputs never reused (`never`):
 | Nemotron-3-Nano (2,112) | −34.9% | −16.7% | −4.9% |
 | Nemotron-3-Super FP8 (8,320) | −21.0% | −15.4% | −4.3% |
 
-**6. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
+**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
 
 | PR | Change | After | Applies to |
 |---|---|---|---|
@@ -155,6 +155,8 @@ Recorded responses, outputs never reused (`never`):
 | 4b | Rust frontend: fill in both fields from the chat template, as PR 3 does. | 3 | all models |
 | 5 | At finish, deprioritize attention KV blocks past the next request's common prefix. | 2 | all models, block-based lookup |
 | 6 | Apply the same engine rule in snapshot mode (`SnapshotIndex`). | 1, #74749 | all models, snapshot mode |
+
+PR 5 is needed even once snapshot mode lands: #74749's default `auto` mode keeps block-based lookup for models with a single full-attention group.
 
 
 ### Feedback Period.
