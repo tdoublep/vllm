@@ -56,7 +56,7 @@ Mamba states under block-based lookup:
 
 | Label | Prompt state | Output state | Tool loop's first prompt state |
 |---|---|---|---|
-| `None`, `kept` | refreshed ([#73684](https://github.com/vllm-project/vllm/pull/73684)) | normal LRU | – |
+| `None`, `kept` | normal LRU | normal LRU | – |
 | `always_dropped` | refreshed | deprioritized | – |
 | `dropped_at_user`, tool call | deprioritized once an output state exists | normal LRU | refreshed, never deprioritized |
 | `dropped_at_user`, final answer | deprioritized | deprioritized | refreshed, never deprioritized |
@@ -75,7 +75,7 @@ Mamba states under block-based lookup:
 
 Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the reuse point hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so dense models need both rows.
 
-**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 and 7 in one change. For review, it is split as follows.
+**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
 
 | PR | Change | After | Applies to |
 |---|---|---|---|
@@ -86,7 +86,6 @@ Snapshot mode is the more precise of the two, because its tree knows which block
 | 4b | Rust frontend: fill in both fields from the chat template. | 3 | all models |
 | 5 | Deprioritize unreachable attention KV. | 2 | all models, block-based lookup |
 | 6 | Rules (a) and (b) in snapshot mode. | 1, #74749 | all models, snapshot mode |
-| 7 | Refresh the prompt state when no label is set ([#73684](https://github.com/vllm-project/vllm/pull/73684)). | – | hybrid models, block-based lookup |
 
 Why this order:
 
@@ -97,7 +96,6 @@ Why this order:
 - **The default comes after the rule.** PR 3 turns PRs 1–2 on for every client, so it lands after they are reviewed and measured.
 - **The Rust frontend forwards the fields early.** It is the default frontend of `vllm serve`. Without PR 4a, it silently drops client-set fields.
 - **Later PRs are engine-only.** PRs 5 and 6 need no API or frontend changes. PR 6 can run in parallel with PRs 2–5; it matters most if #74749 makes snapshot mode the default.
-- **PR 7 is independent.** It changes behaviour for all unlabelled traffic, on a heuristic, so it is reviewed on its own.
 
 ### Feedback Period.
 
@@ -123,7 +121,7 @@ _To fill in._
 - **Skip caching unreachable output.** Rejected: deprioritizing never loses a hit and still serves retries.
 - **Refresh the tool loop's first prompt state without a label.** It helps when reasoning is dropped at user messages. It costs recompute when reasoning is kept, because nothing resumes there.
 - **Cost guard:** keep the tool loop's first prompt state only if the next-older cached state is far enough back. No gain in simulation.
-- **Related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
+- **Related work:** [#73684](https://github.com/vllm-project/vllm/pull/73684) refreshes every finished request's prompt state, with or without a label. It changes the behaviour for unlabelled requests, which this RFC leaves as is, so it is a separate proposal. #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
 
 **Open design points**
 
