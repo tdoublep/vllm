@@ -156,8 +156,6 @@ Recorded responses, outputs never reused (`never`):
 | 5 | At finish, deprioritize attention KV blocks past the next request's common prefix. | 2 | all models, block-based lookup |
 | 6 | Apply the same engine rule in snapshot mode (`SnapshotIndex`). | 1, #74749 | all models, snapshot mode |
 
-PR 5 is needed even once snapshot mode lands: #74749's default `auto` mode keeps block-based lookup for models with a single full-attention group.
-
 
 ### Feedback Period.
 
