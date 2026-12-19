@@ -172,58 +172,14 @@ Snapshot mode is the more precise of the two, because its tree knows which block
 
 | PR | Change | After | Applies to |
 |---|---|---|---|
-| 1 | Add `reasoning_reuse`. Refresh the prompt state at finish. Act on `never`. | – | hybrid models, block-based lookup |
-| 2 | Add `tool_call_end_token_ids`. Act on `within_tool_loop`. | 1 | hybrid models, block-based lookup |
-| 3 | Python frontend: fill in both fields from the chat template. | 2 | all models |
-| 4a | Rust frontend: forward both fields. | 1 | all models |
-| 4b | Rust frontend: fill in both fields from the chat template. | 3 | all models |
-| 5 | Deprioritize unreachable attention KV. | 2 | all models, block-based lookup |
-| 6 | The engine rule in snapshot mode. | 1, #74749 | all models, snapshot mode |
+| 1 | Add `reasoning_reuse`, set by the client. At finish, refresh every request's prompt state; for `never`, also deprioritize the output state. | – | hybrid models, block-based lookup |
+| 2 | Add `tool_call_end_token_ids` and track tool loops. For `within_tool_loop`, keep the loop's first prompt state, and deprioritize the loop's other states after a final answer. | 1 | hybrid models, block-based lookup |
+| 3 | Python frontend: fill in both fields from the chat template when the client does not set them. | 2 | all models |
+| 4a | Rust frontend: forward both fields to the engine; today it drops them. | 1 | all models |
+| 4b | Rust frontend: fill in both fields from the chat template, as PR 3 does. | 3 | all models |
+| 5 | At finish, deprioritize attention KV blocks past the next request's common prefix. | 2 | all models, block-based lookup |
+| 6 | Apply the same engine rule in snapshot mode (`SnapshotIndex`). | 1, #74749 | all models, snapshot mode |
 
-In detail, the PRs change the following.
-
-**PR 1: the `reasoning_reuse` field, and outputs that are never reused**
-- Changes:
-  - Adds `reasoning_reuse` to `SamplingParams`, `/v1/chat/completions` and `/v1/completions`. Clients can set it; nothing fills it in yet.
-  - Adds `BlockPool.refresh_blocks`, which moves free blocks to the evict-last end of the free queue.
-  - In `MambaManager.cache_blocks_on_free`, at a normal finish, refreshes the request's prompt state. With `never`, it also deprioritizes the output state.
-  - `within_tool_loop` behaves like `always` until PR 2.
-- Helps: hybrid models. Every request gets the prompt-state refresh. Clients that resend recorded responses, such as agent harnesses and trace replays, set `never`.
-- Validated by: unit tests of the free-queue order; trace replay with recorded responses, and AgentX, with the client setting `never`.
-
-**PR 2: tool loops**
-- Changes:
-  - Adds `tool_call_end_token_ids` to the same places.
-  - Tracks tool loops in the existing superseded-state table. A request continues the previous one if its prompt starts with that request's prompt and output; each entry records the loop's first prompt state.
-  - At finish, for `within_tool_loop`, tells a tool call from a final answer by the last few output tokens, and applies those rows of the Mamba table.
-- Helps: agentic traffic on hybrid models whose templates drop reasoning at each new user message, when the client sets both fields.
-- Validated by: unit tests of tool-loop tracking; trace replay with reasoning dropped at user turns, with the client setting both fields.
-
-**PR 3: fill in the fields from the chat template (Python frontend)**
-- Changes:
-  - Adds the template check: renders a probe conversation and two follow-ups through the model's renderer, and caches the result.
-  - Adds `Parser.tool_call_end_token` to the tool parsers.
-  - Sets both fields on chat requests that do not set them, when prefix caching is on and the engine uses them for this model.
-- Helps: unmodified clients on the Python frontend.
-- Validated by: classification tests over the templates in the model table, the check's cost, and a Q&A tool loop with an unmodified client.
-
-**PR 4a: forward the fields (Rust frontend)**
-- Changes: adds both fields to the Rust request types and to the engine client's `SamplingParams`, with a forwarding test.
-- Helps: clients that set the fields on `vllm serve`'s default frontend, which today drops them silently.
-
-**PR 4b: fill in the fields from the chat template (Rust frontend)**
-- Changes: runs the template check of PR 3 through the Rust chat renderer.
-- Helps: unmodified clients on the Rust frontend.
-
-**PR 5: unreachable attention KV (block-based lookup)**
-- Changes: at finish, deprioritizes the request's free attention KV blocks past the next request's common prefix, as in the attention table. Uses the tool-loop start that PR 2 tracks.
-- Helps: attention-only models, and the attention layers of hybrid models.
-- Validated by: an attention-only model on agentic traffic.
-
-**PR 6: snapshot mode**
-- Changes: applies the same rule in `SnapshotIndex`. Demotes the request's snapshots past the common prefix, frees or demotes the attention KV that no live prefix shares, and refreshes the snapshot at the end of the tool loop's first prompt.
-- Helps: all models under snapshot mode, which #74749 proposes as the default on supported layouts.
-- Validated by: the workloads of PRs 1, 2 and 5, run in snapshot mode.
 
 Why this order:
 
