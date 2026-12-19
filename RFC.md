@@ -31,15 +31,18 @@ Together, the two facts give four cases. The table shows where the common prefix
 
 The diagrams below show the same cases as token sequences of consecutive requests. `│` marks the end of each prompt; the model's output follows it. `think` is reasoning, `call` a tool call, `result` a tool result.
 
-**Template keeps reasoning**
 ```
+Template keeps reasoning
+
 request 1  sys user1 │ think1 answer1
 request 2  sys user1 think1 answer1 user2 │ …
            ════════════════════════  common prefix: all of request 1
 ```
 
-**Template drops reasoning at each new user message** (request 2 follows a tool call, request 3 a final answer)
 ```
+Template drops reasoning at each new user message
+(request 2 follows a tool call, request 3 a final answer)
+
 request 1  sys user1 │ think1 call1
 request 2  sys user1 think1 call1 result1 │ think2 answer2
            ══════════════════════  common prefix: all of request 1
@@ -47,8 +50,9 @@ request 3  sys user1 call1 result1 answer2 user2 │ …
            ═════════  common prefix: request 1's prompt
 ```
 
-**Template always drops reasoning**
 ```
+Template always drops reasoning
+
 request 1  sys user1 │ think1 answer1
 request 2  sys user1 answer1 user2 │ …
            ═════════  common prefix: request 1's prompt
