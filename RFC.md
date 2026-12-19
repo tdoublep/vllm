@@ -36,7 +36,7 @@ Pass the two facts to the engine as request fields. Fill them in from the chat t
 - `prior_reasoning: Literal["kept", "dropped_at_user", "always_dropped"] | None`: whether later prompts repeat this output, reasoning included, verbatim: always (`kept`), only until the next user message (`dropped_at_user`), or never (`always_dropped`). `None` means unknown. We call this value the request's **label**.
 - `tool_call_end_token_ids: list[int] | None`: the tokens that close a tool call for this request's tool parser, for example `</tool_call>`. `[]` means the request has no tools, so its output is a final answer. `None` means unknown and is treated as a tool call.
 
-The fields describe the conversation, not the cache, so they apply to every model and both prefix-caching modes. The client is the primary source, and the only one on `/v1/completions`. Unset fields keep today's behaviour.
+The fields describe the conversation, not the cache, so they apply to every model and both prefix-caching modes. The client is the primary source, and the only one on `/v1/completions`. An unset label is treated like `kept`.
 
 **2. Template default.** When the client sets neither field and prefix caching is on, the chat frontend fills them in:
 
@@ -46,7 +46,7 @@ The fields describe the conversation, not the cache, so they apply to every mode
 **3. Engine rule.** At a normal finish (stopped, length-capped, repetition), the KV cache manager:
 
 - **(a) deprioritizes unreachable output** (all models): everything it cached past the reuse point;
-- **(b) refreshes the resume point** (hybrid models): the prompt state the next request resumes from.
+- **(b) refreshes the prompt state the next request may resume from** (hybrid models): the tool loop's first prompt state after a `dropped_at_user` final answer, otherwise the request's own.
 
 *Deprioritize* moves blocks to the evict-first end of the free queue, right after uncached blocks. *Refresh* moves them to the evict-last end, as if just freed.
 
@@ -56,13 +56,14 @@ Mamba states under block-based lookup:
 
 | Label | Prompt state | Output state | Tool loop's first prompt state |
 |---|---|---|---|
-| `None`, `kept` | normal LRU | normal LRU | – |
+| `None`, `kept` | refreshed | normal LRU | – |
 | `always_dropped` | refreshed | deprioritized | – |
 | `dropped_at_user`, tool call | deprioritized once an output state exists | normal LRU | refreshed, never deprioritized |
 | `dropped_at_user`, final answer | deprioritized | deprioritized | refreshed, never deprioritized |
 
 - Within a tool loop, the output state supersedes the request's prompt state: the next request resumes from the output state, so the prompt state is deprioritized.
-- `kept` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the superseded prompt state increased recompute in simulation.
+- The prompt state is freed once decode moves past it, so at finish it has aged by the whole decode. Refreshing it matters because it is the resume point when the output crosses no block boundary, and for retries and edits.
+- `kept` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the prompt state under `kept` increased recompute in simulation.
 - Unreachable output is deprioritized, not skipped, so a retry can still hit it.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim, whatever the template.
 
@@ -79,7 +80,7 @@ Snapshot mode is the more precise of the two, because its tree knows which block
 
 | PR | Change | After | Applies to |
 |---|---|---|---|
-| 1 | Add `prior_reasoning`. Act on `always_dropped`. | – | hybrid models, block-based lookup |
+| 1 | Add `prior_reasoning`. Refresh the prompt state at finish. Act on `always_dropped`. | – | hybrid models, block-based lookup |
 | 2 | Add `tool_call_end_token_ids`. Act on `dropped_at_user`. | 1 | hybrid models, block-based lookup |
 | 3 | Python frontend: fill in both fields from the chat template. | 2 | all models |
 | 4a | Rust frontend: forward both fields. | 1 | all models |
@@ -90,7 +91,7 @@ Snapshot mode is the more precise of the two, because its tree knows which block
 Why this order:
 
 - **The API is settled first.** The fields are public. This RFC fixes their names and values before PR 1 adds them.
-- **Each PR is opt-in.** It changes behaviour only for requests with a label, and can be benchmarked with a client that sets the fields.
+- **Unlabelled requests change once.** PR 1 refreshes their prompt state at finish. Every other change applies only to requests with a label, and can be benchmarked with a client that sets the fields.
 - **Each field lands with its first use.** PR 1 adds `prior_reasoning`; PR 2 adds `tool_call_end_token_ids`.
 - **The smallest engine change comes first.** `always_dropped` needs only a refresh and a deprioritize at finish. `dropped_at_user` also needs tool-loop tracking.
 - **The default comes after the rule.** PR 3 turns PRs 1–2 on for every client, so it lands after they are reviewed and measured.
@@ -121,8 +122,7 @@ _To fill in._
 - **Skip caching unreachable output.** Rejected: deprioritizing never loses a hit and still serves retries.
 - **Refresh the tool loop's first prompt state without a label.** It helps when reasoning is dropped at user messages. It costs recompute when reasoning is kept, because nothing resumes there.
 - **Cost guard:** keep the tool loop's first prompt state only if the next-older cached state is far enough back. No gain in simulation.
-- **Related work:** [#73684](https://github.com/vllm-project/vllm/pull/73684) refreshes every finished request's prompt state, with or without a label. It changes the behaviour for unlabelled requests, which this RFC leaves as is, so it is a separate proposal.
-- **Other related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
+- **Related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
 
 **Open design points**
 
