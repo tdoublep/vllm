@@ -181,16 +181,6 @@ Snapshot mode is the more precise of the two, because its tree knows which block
 | 6 | Apply the same engine rule in snapshot mode (`SnapshotIndex`). | 1, #74749 | all models, snapshot mode |
 
 
-Why this order:
-
-- **The API is settled first.** The fields are public. This RFC fixes their names and values before PR 1 adds them.
-- **Unlabelled requests change once.** PR 1 refreshes their prompt state at finish. Every other change applies only to requests with a label, and can be benchmarked with a client that sets the fields.
-- **Each field lands with its first use.** PR 1 adds `reasoning_reuse`; PR 2 adds `tool_call_end_token_ids`.
-- **The smallest engine change comes first.** For `never`, the engine needs only a refresh and a deprioritize at finish. For `within_tool_loop`, it also needs tool-loop tracking.
-- **The default comes after the rule.** PR 3 turns PRs 1–2 on for every client, so it lands after they are reviewed and measured.
-- **The Rust frontend forwards the fields early.** It is the default frontend of `vllm serve`. Without PR 4a, it silently drops client-set fields.
-- **Later PRs are engine-only.** PRs 5 and 6 need no API or frontend changes. PR 6 can run in parallel with PRs 2–5; it matters most if #74749 makes snapshot mode the default.
-
 ### Feedback Period.
 
 Two weeks.
@@ -203,12 +193,9 @@ _To fill in._
 
 **Questions for reviewers**
 
-1. **Placement.** Neither field is a sampling parameter. Should they live in `SamplingParams` or in a separate per-request cache hint?
-2. **Level.** `reasoning_reuse` states a fact, and the engine chooses the policy. Should clients state the expected cache hit length directly instead?
-3. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason (a cache key that ignores tools, a non-standard end-of-reasoning marker, a template that reorders tool-call content, the gpt-oss Harmony renderer, a template that crashes on tool-call history). Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `within_tool_loop` costs recompute; a wrong `always` costs no more than no label, because the two behave the same.
-4. **Learning.** Should the server infer the label from observed hits when nothing else provides it?
-5. **Rust frontend.** Who should own PR 4?
-6. **Order of modes.** Snapshot mode first, block-based lookup first, or both in parallel?
+1. **Placement.** Neither field affects sampling, but `SamplingParams` already carries a prefix-cache field, `skip_reading_prefix_cache`. Is `SamplingParams` the right home?
+2. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason (a cache key that ignores tools, a non-standard end-of-reasoning marker, a template that reorders tool-call content, the gpt-oss Harmony renderer, a template that crashes on tool-call history). Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `within_tool_loop` costs recompute; a wrong `always` costs no more than no label, because the two behave the same.
+3. **Order of modes.** Snapshot mode first, block-based lookup first, or both in parallel?
 
 **Alternatives considered**
 
@@ -216,8 +203,3 @@ _To fill in._
 - **Refresh the tool loop's first prompt state without a label.** It helps when reasoning is dropped at user messages. It costs recompute when reasoning is kept, because nothing resumes there.
 - **Cost guard:** keep the tool loop's first prompt state only if the next-older cached state is far enough back. No gain in simulation.
 - **Related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses where the next request's common prefix ends.
-
-**Open design points**
-
-- **Preemption priority.** A preempted request's own latest state should outrank the tool loop's first prompt state. Its reuse is near-certain, and preemption happens under memory pressure.
-- **Re-rendered tool calls.** If the template renders a parsed tool call differently from the generated tokens, the follow-up diverges inside the output. The template check compares only the reasoning and answer text.
