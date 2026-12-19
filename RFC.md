@@ -58,7 +58,7 @@ Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_
 
 LRU ranks cached content by recency. When later prompts keep reasoning, that is the right order: the next request extends the newest content.
 
-When later prompts drop reasoning, LRU ranks the cache backwards. The newest content, the output past the next request's common prefix, can never be hit. On hybrid models, the content the next question does need, the Mamba state at the end of the tool loop's first prompt, is the oldest, because no later request in the loop touches it. Under memory pressure, LRU therefore evicts needed content first and unreachable content last.
+When later prompts drop reasoning, LRU ranks the cache backwards. The newest content, the output past the next request's common prefix, can never be hit. On hybrid models, the next question needs the Mamba state at the end of the tool loop's first prompt. That state is the oldest, because no later request in the loop touches it. Under memory pressure, LRU therefore evicts needed content first and unreachable content last.
 
 The unreachable content is large. On an attention-only model (no Mamba layers), it is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
 
