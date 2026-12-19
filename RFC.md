@@ -2,6 +2,8 @@
 
 ### Motivation.
 
+In multi-turn chat and agent sessions, how much of each prompt prefix caching can serve depends on the chat template and on tool calls, and the KV cache manager knows neither.
+
 #### Tool loops
 
 A **tool loop** is the run of requests that answers one user message. Each tool call adds a request, and a final answer ends the loop. If the model answers without calling a tool, the loop is a single request. Each request's prompt is the conversation so far:
@@ -29,15 +31,7 @@ Together, the two facts give four cases. The table shows where the common prefix
 | drops reasoning at each new user message | final answer | end of the prompt of the tool loop's **first** request |
 | always drops reasoning | anything | end of the request's own prompt |
 
-The diagrams below show the same cases as token sequences of consecutive requests. `│` marks the end of each prompt; the model's output follows it. `think` is reasoning, `call` a tool call, `result` a tool result.
-
-```
-Template keeps reasoning
-
-request 1  sys user1 │ think1 answer1
-request 2  sys user1 think1 answer1 user2 │ …
-           ════════════════════════  common prefix: all of request 1
-```
+The diagram below shows the least obvious case as token sequences. `│` marks the end of each prompt; the model's output follows it. `think` is reasoning, `call` a tool call, `result` a tool result.
 
 ```
 Template drops reasoning at each new user message
@@ -50,38 +44,15 @@ request 3  sys user1 call1 result1 answer2 user2 │ …
            ═════════  common prefix: request 1's prompt
 ```
 
-```
-Template always drops reasoning
-
-request 1  sys user1 │ think1 answer1
-request 2  sys user1 answer1 user2 │ …
-           ═════════  common prefix: request 1's prompt
-```
-
 #### How popular models treat earlier reasoning
 
 Popular models differ, even within one family:
 
-| Model | Earlier reasoning, by default | Changed by |
-|---|---|---|
-| Qwen3-8B, Qwen3-30B-A3B-Thinking-2507, Qwen3.5-9B | dropped at each new user message | – |
-| Qwen4-35B-A3B | kept | `preserve_thinking: false`: dropped at each new user message |
-| DeepSeek-R1-0528 | always dropped | – |
-| DeepSeek-V3.2, `thinking: true` | dropped at each new user message | – |
-| DeepSeek-V4.1-Flash | kept if the request has tools; otherwise dropped at each new user message | `drop_thinking: false`: kept |
-| gpt-oss-120b | dropped at each new user message | – |
-| Kimi-K2.5 | dropped at each new user message | – |
-| Kimi-K3 | kept | – |
-| GLM-4.7-Flash | dropped at each new user message | `clear_thinking: false`: kept |
-| GLM-5.3-Flash | kept | `clear_thinking: true`: dropped at each new user message |
-| MiniMax-M2.5 | dropped at each new user message | – |
-| MiniMax-M3 | kept | – |
-| Nemotron-3-Super-120B-A12B | dropped at each new user message | `truncate_history_thinking: false`: kept |
-| Gemma-4-31B-it, `enable_thinking: true` | dropped at each new user message | – |
-| Magistral-Small-2509 | kept | – |
-| Seed-OSS-36B-Instruct | kept | – |
-| Olmo-3-7B-Think | always dropped | – |
-| Step-3.5-Flash | dropped at each new user message | – |
+- **Kept:** Qwen4-35B-A3B, Kimi-K3, GLM-5.3-Flash, MiniMax-M3, Magistral-Small-2509, Seed-OSS-36B-Instruct.
+- **Dropped at each new user message:** Qwen3, Qwen3.5, DeepSeek-V3.2 (thinking on), gpt-oss, Kimi-K2.5, GLM-4.7-Flash, MiniMax-M2.5, Nemotron-3-Super, Gemma-4 (thinking on), Step-3.5-Flash.
+- **Always dropped:** DeepSeek-R1-0528, Olmo-3-7B-Think.
+
+Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_thinking`), Nemotron-3 (`truncate_history_thinking`) and DeepSeek-V4.1 (`drop_thinking`). DeepSeek-V4.1 keeps reasoning only when the request has tools.
 
 Found by rendering a conversation with reasoning, a tool call, a tool result and a new user message through each model's vLLM renderer and reading the result.
 
@@ -156,17 +127,9 @@ For the Mamba states (hybrid models):
 - Within a tool loop, the output state supersedes the request's prompt state: the next request resumes from the output state, so the prompt state is deprioritized.
 - The prompt state is freed once decode moves past it, so at finish it has aged by the whole decode. Refreshing it matters because it is the resume point when the output crosses no block boundary, and for retries and edits.
 - `always` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the prompt state under `always` increased recompute in simulation.
-- Unreachable output is deprioritized, not skipped, so a retry can still hit it.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim, whatever the template.
 
-**4. Scope.** The fields and the template default are shared. The rule is implemented per prefix-caching mode:
-
-| Mode | Hybrid models | Attention-only models |
-|---|---|---|
-| Block-based lookup (main; `--prefix-caching-mode block` after #74749) | Deprioritize the request's free Mamba states and attention KV blocks past the common prefix. Refresh prompt states as in the Mamba table above. | Deprioritize the request's free KV blocks past the common prefix. |
-| Snapshot mode | Demote the request's snapshots past the common prefix, and free or demote the attention KV that no live prefix shares. Refresh the snapshot at the end of the tool loop's first prompt. | Demote the request's snapshots past the common prefix, and free or demote the attention KV that no live prefix shares. |
-
-Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need both rows.
+**4. Scope.** The fields and the template default are shared. The rule is implemented once per prefix-caching mode. Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need both rows.
 
 **5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. It names the field `prior_reasoning`, with values `kept`, `dropped_at_user` and `always_dropped`. For review, it is split as follows.
 
@@ -187,19 +150,22 @@ Two weeks.
 
 ### CC List.
 
-_To fill in._
+@NickLucche @ZJY0516 @njhill @WoosukKwon @benchislett @ivanium 
 
 ### Any Other Things.
 
 **Questions for reviewers**
 
 1. **Placement.** Neither field affects sampling, but `SamplingParams` already carries a prefix-cache field, `skip_reading_prefix_cache`. Is `SamplingParams` the right home?
-2. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason (a cache key that ignores tools, a non-standard end-of-reasoning marker, a template that reorders tool-call content, the gpt-oss Harmony renderer, a template that crashes on tool-call history). Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `within_tool_loop` costs recompute; a wrong `always` costs no more than no label, because the two behave the same.
+2. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason. Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `within_tool_loop` costs recompute; a wrong `always` costs no more than no label, because the two behave the same.
 3. **Order of modes.** Snapshot mode first, block-based lookup first, or both in parallel?
 
 **Alternatives considered**
 
 - **Skip caching unreachable output.** Rejected: deprioritizing never loses a hit and still serves retries.
 - **Refresh the tool loop's first prompt state without a label.** It helps when reasoning is dropped at user messages. It costs recompute when reasoning is kept, because nothing resumes there.
-- **Cost guard:** keep the tool loop's first prompt state only if the next-older cached state is far enough back. No gain in simulation.
 - **Related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses where the next request's common prefix ends.
+
+---
+
+🤖 Written together with [Claude Code](https://claude.com/claude-code)
