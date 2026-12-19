@@ -118,7 +118,7 @@ For the Mamba states (hybrid models):
 
 **4. Scope.** The fields and the template default are shared. The rule is implemented once per prefix-caching mode. Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need the rule in both modes.
 
-**5. Simulated gains.** To illustrate the potential, we drove vLLM's real `KVCacheManager`, with no model, through recorded Claude Code agent traces: 16 sessions and 8,000 requests, with each label's traffic modelled on the trace. The cache holds 1.3×, 1.6× or 2.0× the peak memory of the running requests on main, so cached history competes for the rest. Each cell is the change in recomputed prompt tokens against main, for the draft implementation in #75697 (negative is better).
+**5. Simulated gains.** To illustrate the potential, we drove vLLM's real `KVCacheManager`, with no model, through recorded Claude Code agent traces: 16 sessions and 8,000 requests. Later prompts repeat or drop earlier outputs as each label says. The cache holds 1.3×, 1.6× or 2.0× the peak memory of the running requests on main, so cached history competes for the rest. Each cell is the change in recomputed prompt tokens against main, for the draft implementation in #75697 (negative is better).
 
 Outputs repeated verbatim (`always`):
 
@@ -144,7 +144,7 @@ Recorded responses, outputs never reused (`never`):
 | Nemotron-3-Nano (2,112) | −34.9% | −16.7% | −4.9% |
 | Nemotron-3-Super FP8 (8,320) | −21.0% | −15.4% | −4.3% |
 
-A second seed at 1.6× gives the same sign in every cell but one: Nemotron-3-Super with `within_tool_loop`, +0.7%. Large blocks leave little to gain there, because most tool loops fit inside one block. GPU measurements are in #75697.
+A second seed at 1.6× gives the same sign in every cell but one: Nemotron-3-Super with `within_tool_loop`, +0.7%. With 8,320-token blocks there is less to gain. GPU measurements are in #75697.
 
 **6. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. It names the field `prior_reasoning`, with values `kept`, `dropped_at_user` and `always_dropped`. For review, it is split as follows.
 
