@@ -79,8 +79,8 @@ Clients can override the template: agent harnesses that strip, compact or replac
 
 The KV cache manager knows neither fact, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
-1. **Unreachable output survives (all models).** Cached content past the common prefix can never be hit. Yet it is the most recently used content in the cache: the request's blocks are all freed when it finishes. LRU evicts the oldest content first, so it evicts older cached prefixes, which might still be hit, before this output, which cannot be. On a dense model this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
-2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Dense models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
+1. **Unreachable output survives (all models).** Cached content past the common prefix can never be hit. Yet it is the most recently used content in the cache: the request's blocks are all freed when it finishes. LRU evicts the oldest content first, so it evicts older cached prefixes, which might still be hit, before this output, which cannot be. On an attention-only model (no Mamba layers) this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
+2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Attention-only models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
 
    The Mamba states one tool loop caches, in the order it creates them:
 
@@ -138,12 +138,12 @@ Mamba states under block-based lookup:
 
 **4. Scope.** The fields and the template default are shared. The rule is implemented per prefix-caching mode:
 
-| Mode | Hybrid models | Dense models |
+| Mode | Hybrid models | Attention-only models |
 |---|---|---|
 | Block-based lookup (main; `--prefix-caching-mode block` after #74749) | (a) the output's Mamba states and free attention KV blocks past the common prefix; (b) the table above | (a) the output's free KV blocks past the common prefix |
 | Snapshot mode | (a) the output's snapshots and the attention KV no live prefix shares; (b) the tool loop's first snapshot | (a) as for hybrid models |
 
-Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so dense models need both rows.
+Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need both rows.
 
 **5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
 
