@@ -7,7 +7,7 @@ A follow-up request can hit the prefix cache only within its **longest common pr
 - **What later prompts do with earlier reasoning.** Chat templates differ. Some keep the reasoning of earlier outputs in later prompts. Some drop it once a new user message follows. Some always drop it. A client that builds or rewrites its own history decides this itself.
 - **How the output ended.** A tool call is followed by a tool result. A final answer is followed by a new user message. For templates that drop reasoning at each new user message, this decides whether the reasoning survives.
 
-A **tool loop** is the run of requests that answers one user message: zero or more tool calls, then a final answer.
+A **tool loop** is the run of requests that answers one user message. Each tool call adds a request, and a final answer ends the loop. If the model answers without calling a tool, the loop is a single request.
 
 Together, the two facts give four cases. The table shows where the common prefix with the next request ends in each:
 
