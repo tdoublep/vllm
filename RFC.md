@@ -170,7 +170,7 @@ _To fill in._
 
 1. **Placement.** Neither field is a sampling parameter. Should they live in `SamplingParams` or in a separate per-request cache hint?
 2. **Level.** `prior_reasoning` states a fact, and the engine chooses the policy. Should clients state the expected cache hit length directly instead?
-3. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason (a non-standard end-of-reasoning marker, a template that reorders tool-call content, the gpt-oss Harmony renderer, a template that crashes on tool-call history). Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `dropped_at_user` costs recompute; a wrong `kept` costs no more than no label, because the two behave the same.
+3. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason (a cache key that ignores tools, a non-standard end-of-reasoning marker, a template that reorders tool-call content, the gpt-oss Harmony renderer, a template that crashes on tool-call history). Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `dropped_at_user` costs recompute; a wrong `kept` costs no more than no label, because the two behave the same.
 4. **Learning.** Should the server infer the label from observed hits when nothing else provides it?
 5. **Rust frontend.** Who should own PR 4?
 6. **Order of modes.** Snapshot mode first, block-based lookup first, or both in parallel?
