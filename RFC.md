@@ -1,4 +1,4 @@
-# [RFC]: Reasoning-aware prefix-cache retention
+# [RFC]: Reasoning-aware prefix-cache eviction
 
 ### Motivation.
 
