@@ -54,7 +54,7 @@ Popular models differ, even within one family:
 
 Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_thinking`), Nemotron-3 (`truncate_history_thinking`) and DeepSeek-V4.1 (`drop_thinking`). DeepSeek-V4.1 keeps reasoning only when the request has tools. Clients can also override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
 
-#### What LRU eviction gets wrong
+#### Problems with LRU eviction
 
 The KV cache manager knows neither what later prompts do with earlier reasoning nor how an output ended, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
