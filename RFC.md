@@ -71,7 +71,7 @@ Mamba states:   P1  O1         P2  O2         P3  O3
 
 `P` is a request's prompt state, `O` its output state. The next tool loop, which starts with the next user message, needs `P1`. No later request in this loop touches it, so it is the oldest. If `P1` is gone when the next user message arrives, the next tool loop recomputes all of this one. Attention-only models do not lose the first prompt: every later request in the loop starts with its KV blocks and hits them, which keeps them recently used. They still keep the unreachable output, and for them that is all of the output's KV.
 
-Under memory pressure, LRU therefore evicts needed content first and unreachable content last.
+Under memory pressure, LRU can therefore evict needed content before unreachable content.
 
 Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has the same problem.
 
