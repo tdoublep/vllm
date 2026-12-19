@@ -100,16 +100,7 @@ The fields describe the conversation, not the cache, so they apply to every mode
 
 A tool call is detected as one of `tool_call_end_token_ids` among the last few output tokens, at constant cost. Tool loops are tracked in the existing superseded-state table (#69626): a request continues the previous one if its prompt starts with that request's prompt and output.
 
-For the attention KV blocks the request holds (all models):
-
-| Label | Tool loop's first prompt | Rest of the prompt | Output |
-|---|---|---|---|
-| `None`, `always` | normal LRU | normal LRU | normal LRU |
-| `never` | normal LRU | normal LRU | deprioritized |
-| `within_tool_loop`, tool call | normal LRU | normal LRU | normal LRU |
-| `within_tool_loop`, final answer | normal LRU | deprioritized | deprioritized |
-
-For a request that is not part of a longer tool loop, the tool loop's first prompt is its own prompt, so the rest of the prompt is empty.
+For attention KV (all models), the engine deprioritizes the request's blocks past the next request's common prefix. With `never`, that is the output. After a `within_tool_loop` final answer, it is everything after the tool loop's first prompt. Otherwise nothing is deprioritized.
 
 For the Mamba states (hybrid models):
 
