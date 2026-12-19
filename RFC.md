@@ -1,8 +1,8 @@
 # [RFC]: Reasoning-aware prefix-cache eviction
 
-### Motivation.
+**TL;DR:** In multi-turn chat and agent sessions, how much of each prompt the prefix cache can serve depends on the chat template and on tool calls, and the KV cache manager knows neither. This RFC adds a request field that says whether later requests reuse this request's reasoning, fills it in from the chat template by default, and uses it at finish to keep the cache the next request will hit and deprioritize the rest.
 
-In multi-turn chat and agent sessions, how much of each prompt the prefix cache can serve depends on the chat template and on tool calls, and the KV cache manager knows neither.
+### Motivation.
 
 #### Tool loops
 
