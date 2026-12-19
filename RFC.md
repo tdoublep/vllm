@@ -111,12 +111,12 @@ For the Mamba states (hybrid models):
 | `within_tool_loop`, tool call | refreshed, never deprioritized | deprioritized once an output state exists | normal LRU |
 | `within_tool_loop`, final answer | refreshed, never deprioritized | deprioritized | deprioritized |
 
-- With `within_tool_loop`, the next request resumes from the output state, and the tool loop's first prompt state is kept as the fallback, so the request's own prompt state is deprioritized.
+- With `within_tool_loop`, the request's own prompt state is deprioritized. After a tool call, the next request resumes from the output state; after a final answer, from the tool loop's first prompt state, which is also the fallback.
 - With `None`, `always` or `never`, the prompt state is refreshed. It is freed when decode moves past it, so by the finish it is already old, yet it is still the resume point for short outputs, which leave no output state, and for retries and edits.
 - `always` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the prompt state under `always` increased recompute in simulation.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim, whatever the template.
 
-**4. Scope.** The fields and the template default are shared. The rule is implemented once per prefix-caching mode. Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need both rows.
+**4. Scope.** The fields and the template default are shared. The rule is implemented once per prefix-caching mode. Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need the rule in both modes.
 
 **5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. It names the field `prior_reasoning`, with values `kept`, `dropped_at_user` and `always_dropped`. For review, it is split as follows.
 
