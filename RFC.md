@@ -89,7 +89,7 @@ Clients can override the template: agent harnesses that strip, compact or replac
 
 #### What LRU eviction gets wrong
 
-The KV cache manager knows neither fact, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
+The KV cache manager knows neither what later prompts do with earlier reasoning nor how an output ended, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
 1. **Unreachable output survives (all models).** Cached content past the common prefix can never be hit. Yet it is the most recently used content in the cache: the request's blocks are all freed when it finishes. LRU evicts the oldest content first, so it evicts older cached prefixes, which might still be hit, before this output, which cannot be. On an attention-only model (no Mamba layers) this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
 2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Attention-only models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
@@ -110,7 +110,7 @@ The client knows what it does with reasoning. The server knows the chat template
 
 ### Proposed Change.
 
-Pass the two facts to the engine as request fields. Fill them in from the chat template when the client does not set them. At finish, use them to keep what the next request will reuse and deprioritize the rest.
+Add two request fields: what later prompts do with earlier reasoning, and which tokens end a tool call, so the engine can tell how each output ended. Fill them in from the chat template when the client does not set them. At finish, use them to keep what the next request will reuse and deprioritize the rest.
 
 **1. Request fields.** Added to `SamplingParams` and accepted on `/v1/chat/completions` and `/v1/completions`:
 
