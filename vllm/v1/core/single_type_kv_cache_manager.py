@@ -43,6 +43,14 @@ if TYPE_CHECKING:
 # been extended once (retained as a one-turn rollback fallback).
 _FALLBACK_TIP: Final = BlockHash(b"")
 
+_FINISHED_NORMALLY: Final = frozenset(
+    (
+        RequestStatus.FINISHED_STOPPED,
+        RequestStatus.FINISHED_LENGTH_CAPPED,
+        RequestStatus.FINISHED_REPETITION,
+    )
+)
+
 
 class SingleTypeKVCacheManager(ABC):
     """An abstract base class for a manager that handle the kv cache management
@@ -2189,6 +2197,10 @@ class MambaManager(SingleTypeKVCacheManager):
             self._tips: dict[BlockHash, BlockHash | None] = {}
             self._req_hit: dict[str, BlockHash] = {}
             self._req_tip: dict[str, tuple[int, BlockHash]] = {}
+            # Output states to deprioritize once the finished request holding
+            # them has freed them: (block, its hash when queued, steps left).
+            # Two steps cover a free delayed by one step.
+            self._pending_demotions: list[tuple[KVCacheBlock, Any, int]] = []
 
     def add_local_computed_blocks(
         self,
@@ -2871,39 +2883,78 @@ class MambaManager(SingleTypeKVCacheManager):
     def cache_retained_blocks(self, request: Request) -> None:
         """Cache the held latest decode-crossed boundary state."""
         if self.keep_decode_resume_state:
-            blocks = self.req_to_blocks.get(request.request_id, [])
-            idx = self._decode_resume_block_idx(
-                request.request_id,
-                max(0, request.num_computed_tokens - request.num_in_flight_tokens),
-                request.num_prompt_tokens,
-            )
-            num_hashed_tokens = (
-                len(request.block_hashes) * self.block_pool.hash_block_size
-            )
-            if (
-                idx is not None
-                and idx < len(blocks)
-                and not blocks[idx].is_null
-                and blocks[idx].block_hash is None
-                and num_hashed_tokens >= (idx + 1) * self.block_size
-            ):
-                self.block_pool.cache_full_blocks(
-                    request=request,
-                    blocks=blocks,
-                    num_cached_blocks=idx,
-                    num_full_blocks=idx + 1,
-                    block_size=self.block_size,
-                    kv_cache_group_id=self.kv_cache_group_id,
-                    materialized=True,
-                )
-                self._record_tip(request.request_id, blocks[idx])
+            self._cache_decode_resume_state(request)
 
     def cache_blocks_on_free(self, request: Request) -> None:
-        """Cache the held latest decode-crossed boundary state and deprioritize
-        superseded states."""
-        self.cache_retained_blocks(request)
+        """Cache the held latest decode-crossed boundary state, refresh the
+        request's prompt state at a normal finish, and deprioritize superseded
+        states.
+
+        The prompt state is freed when decode moves past it, so by the finish
+        it is already old, yet the next request resumes there after a short
+        output (no output state), a retry or an edit. With
+        `SamplingParams.reasoning_reuse == "never"`, later prompts drop the
+        output, so the output state is deprioritized. Preempted and aborted
+        requests are unchanged: a preempted request resumes itself.
+        """
+        if self.keep_decode_resume_state:
+            rid = request.request_id
+            tip = self._req_tip.get(rid)
+            # Newest state cached before the output state: the prompt state, or
+            # the state the request resumed from if it cached none.
+            prompt_state = tip[1] if tip is not None else self._req_hit.get(rid)
+            output_block = self._cache_decode_resume_state(request)
+            if output_block is not None:
+                self._record_tip(rid, output_block)
+            if request.status in _FINISHED_NORMALLY:
+                self._refresh_state(prompt_state)
+                params = request.sampling_params
+                if (
+                    output_block is not None
+                    and params is not None
+                    and params.reasoning_reuse == "never"
+                ):
+                    # Still held by the request: deprioritize once freed.
+                    self._pending_demotions.append(
+                        (output_block, output_block.block_hash, 2)
+                    )
         if self.enable_caching:
             self._deprioritize_superseded_state(request)
+
+    def _cache_decode_resume_state(self, request: Request) -> KVCacheBlock | None:
+        """Cache the held latest decode-crossed boundary state; return its block
+        if it is cached."""
+        rid = request.request_id
+        blocks = self.req_to_blocks.get(rid, [])
+        idx = self._decode_resume_block_idx(
+            rid,
+            max(0, request.num_computed_tokens - request.num_in_flight_tokens),
+            request.num_prompt_tokens,
+        )
+        if idx is None or idx >= len(blocks) or blocks[idx].is_null:
+            return None
+        num_hashed_tokens = len(request.block_hashes) * self.block_pool.hash_block_size
+        if (
+            blocks[idx].block_hash is None
+            and num_hashed_tokens >= (idx + 1) * self.block_size
+        ):
+            self.block_pool.cache_full_blocks(
+                request=request,
+                blocks=blocks,
+                num_cached_blocks=idx,
+                num_full_blocks=idx + 1,
+                block_size=self.block_size,
+                kv_cache_group_id=self.kv_cache_group_id,
+                materialized=True,
+            )
+        return blocks[idx] if blocks[idx].block_hash is not None else None
+
+    def _refresh_state(self, state: BlockHash | None) -> None:
+        """Move a free cached state to the evict-last end of the free queue."""
+        if state is not None and (
+            cached := self.block_pool.get_cached_block(state, [self.kv_cache_group_id])
+        ):
+            self.block_pool.refresh_blocks(cached)
 
     def _record_tip(self, request_id: str, block: KVCacheBlock) -> None:
         if block.block_hash is None or block.block_hash_num_tokens is None:
@@ -2918,11 +2969,7 @@ class MambaManager(SingleTypeKVCacheManager):
     def _deprioritize_superseded_state(self, request: Request) -> None:
         hit_hash = self._req_hit.pop(request.request_id, None)
         tip = self._req_tip.pop(request.request_id, None)
-        if request.status not in (
-            RequestStatus.FINISHED_STOPPED,
-            RequestStatus.FINISHED_LENGTH_CAPPED,
-            RequestStatus.FINISHED_REPETITION,
-        ):
+        if request.status not in _FINISHED_NORMALLY:
             return
 
         pool = self.block_pool
@@ -2973,9 +3020,21 @@ class MambaManager(SingleTypeKVCacheManager):
             self._tips.clear()
             self._req_hit.clear()
             self._req_tip.clear()
+            self._pending_demotions.clear()
 
     def new_step_starts(self) -> None:
         super().new_step_starts()
+        if self.prefix_caching and self._pending_demotions:
+            pending, self._pending_demotions = self._pending_demotions, []
+            ready = []
+            for block, block_hash, steps in pending:
+                if block.block_hash != block_hash:
+                    continue  # evicted and reused meanwhile
+                if block.ref_cnt == 0:
+                    ready.append(block)
+                elif steps > 1:
+                    self._pending_demotions.append((block, block_hash, steps - 1))
+            self.block_pool.deprioritize_blocks(ready)
         if self._pending_prefill_checkpoints:
             self.block_pool.free_blocks(
                 [blk for _, blk in self._pending_prefill_checkpoints.values()]
