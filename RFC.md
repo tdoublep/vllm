@@ -56,7 +56,7 @@ Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_
 
 #### The problem with LRU eviction
 
-LRU ranks cached content by recency. When later prompts keep reasoning, that is the right order: the next request extends the newest content.
+LRU ranks cached content by recency. When each prompt repeats the previous request verbatim, with reasoning kept and history not rewritten, that is the right order: the next request extends the newest content.
 
 When later prompts drop reasoning, the newest content is the output past the next request's common prefix, and it can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
 
