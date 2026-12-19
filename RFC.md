@@ -163,7 +163,7 @@ Two weeks.
 
 ### CC List.
 
-@NickLucche @ZJY0516 @njhill @WoosukKwon @benchislett @ivanium 
+@NickLucche @ZJY0516 @njhill @WoosukKwon @benchislett @ivanium @s3woz 
 
 ### Any Other Things.
 
