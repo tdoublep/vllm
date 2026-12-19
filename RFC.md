@@ -16,12 +16,45 @@ A **tool loop** is the run of requests that answers one user message: zero or mo
 | drops reasoning at each new user message | final answer | end of the prompt of the tool loop's **first** request |
 | always drops reasoning | anything | end of the request's own prompt |
 
+`│` marks the end of each prompt; the model's output follows it. `think` is reasoning, `call` a tool call, `result` a tool result.
+
+**Template keeps reasoning**
+```
+request 1  sys user1 │ think1 answer1
+request 2  sys user1 think1 answer1 user2 │ …
+           ════════════════════════  common prefix: all of request 1
+```
+
+**Template drops reasoning at each new user message** (request 2 follows a tool call, request 3 a final answer)
+```
+request 1  sys user1 │ think1 call1
+request 2  sys user1 think1 call1 result1 │ think2 answer2
+           ══════════════════════  common prefix: all of request 1
+request 3  sys user1 call1 result1 answer2 user2 │ …
+           ═════════  common prefix: request 1's prompt
+```
+
+**Template always drops reasoning**
+```
+request 1  sys user1 │ think1 answer1
+request 2  sys user1 answer1 user2 │ …
+           ═════════  common prefix: request 1's prompt
+```
+
 For example, Qwen3, Qwen4 with `preserve_thinking: false` and Nemotron-3 drop reasoning at each new user message. Agent harnesses that strip, compact or replace their history drop it whatever the template does.
 
 The KV cache manager knows neither fact, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
 1. **Unreachable output survives (all models).** Cached content past the common prefix can never be hit. It was freed last, so LRU evicts it last, after other sessions' prefixes that would be hit. On a dense model this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
 2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Dense models do not have this problem: every block is a resume point, and every request in the loop refreshes the shared prefix.
+
+   ```
+   tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
+   Mamba states:   P1  O1         P2  O2         P3  O3
+                   ▲
+                   the next question resumes here; it is the oldest, so LRU evicts it first
+   ```
+   `P` is a request's prompt state, `O` its output state.
 
 Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has both problems.
 
