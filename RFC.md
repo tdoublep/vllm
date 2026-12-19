@@ -52,9 +52,7 @@ Popular models differ, even within one family:
 - **Dropped at each new user message:** Qwen3, Qwen3.5, DeepSeek-V3.2 (thinking on), gpt-oss, Kimi-K2.5, GLM-4.7-Flash, MiniMax-M2.5, Nemotron-3-Super, Gemma-4 (thinking on), Step-3.5-Flash.
 - **Always dropped:** DeepSeek-R1-0528, Olmo-3-7B-Think.
 
-Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_thinking`), Nemotron-3 (`truncate_history_thinking`) and DeepSeek-V4.1 (`drop_thinking`). DeepSeek-V4.1 keeps reasoning only when the request has tools.
-
-Clients can override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
+Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_thinking`), Nemotron-3 (`truncate_history_thinking`) and DeepSeek-V4.1 (`drop_thinking`). DeepSeek-V4.1 keeps reasoning only when the request has tools. Clients can also override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
 
 #### What LRU eviction gets wrong
 
