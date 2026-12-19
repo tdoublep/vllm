@@ -15,7 +15,7 @@ user1   request 1 → tool call    → tool result   ┐
 user2   request 4 → final answer                 ─ tool loop 2 (a single request)
 ```
 
-#### Where the common prefix ends
+#### What the next request can reuse
 
 A follow-up request can hit the prefix cache only within its **longest common prefix** with the earlier request: the tokens its prompt repeats verbatim. Where that prefix ends depends on two facts:
 
