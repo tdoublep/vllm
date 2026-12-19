@@ -126,8 +126,8 @@ The fields describe the conversation, not the cache, so they apply to every mode
 
 **3. Engine rule.** At a normal finish (stopped, length-capped, repetition), the KV cache manager:
 
-- **(a) deprioritizes unreachable output** (all models): everything it cached past the next request's common prefix;
-- **(b) refreshes the prompt state the next request may resume from** (hybrid models): the tool loop's first prompt state after a `within_tool_loop` final answer, otherwise the request's own.
+- **deprioritizes unreachable output** (all models): everything it cached past the next request's common prefix;
+- **refreshes the prompt state the next request may resume from** (hybrid models): the tool loop's first prompt state after a `within_tool_loop` final answer, otherwise the request's own.
 
 *Deprioritize* moves blocks to the evict-first end of the free queue, right after uncached blocks. *Refresh* moves them to the evict-last end, as if just freed.
 
@@ -163,8 +163,8 @@ For the Mamba states (hybrid models):
 
 | Mode | Hybrid models | Attention-only models |
 |---|---|---|
-| Block-based lookup (main; `--prefix-caching-mode block` after #74749) | (a) the output's Mamba states and free attention KV blocks past the common prefix; (b) the table above | (a) the output's free KV blocks past the common prefix |
-| Snapshot mode | (a) the output's snapshots and the attention KV no live prefix shares; (b) the tool loop's first snapshot | (a) as for hybrid models |
+| Block-based lookup (main; `--prefix-caching-mode block` after #74749) | Deprioritize the request's free Mamba states and attention KV blocks past the common prefix. Refresh prompt states as in the Mamba table above. | Deprioritize the request's free KV blocks past the common prefix. |
+| Snapshot mode | Demote the request's snapshots past the common prefix, and free or demote the attention KV that no live prefix shares. Refresh the snapshot at the end of the tool loop's first prompt. | Demote the request's snapshots past the common prefix, and free or demote the attention KV that no live prefix shares. |
 
 Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so attention-only models need both rows.
 
@@ -178,7 +178,7 @@ Snapshot mode is the more precise of the two, because its tree knows which block
 | 4a | Rust frontend: forward both fields. | 1 | all models |
 | 4b | Rust frontend: fill in both fields from the chat template. | 3 | all models |
 | 5 | Deprioritize unreachable attention KV. | 2 | all models, block-based lookup |
-| 6 | Rules (a) and (b) in snapshot mode. | 1, #74749 | all models, snapshot mode |
+| 6 | The engine rule in snapshot mode. | 1, #74749 | all models, snapshot mode |
 
 Why this order:
 
