@@ -110,7 +110,7 @@ The client knows what it does with reasoning. The server knows the chat template
 
 ### Proposed Change.
 
-Add two request fields: what later prompts do with earlier reasoning, and which tokens end a tool call, so the engine can tell how each output ended. Fill them in from the chat template when the client does not set them. At finish, use them to keep what the next request will reuse and deprioritize the rest.
+Add two request fields: whether later prompts will repeat this request's reasoning, and which tokens end a tool call, so the engine can tell how the output ended. Fill them in from the chat template when the client does not set them. At finish, use them to keep what the next request will reuse and deprioritize the rest.
 
 **1. Request fields.** Added to `SamplingParams` and accepted on `/v1/chat/completions` and `/v1/completions`:
 
