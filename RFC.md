@@ -114,7 +114,7 @@ For the Mamba states (hybrid models):
 | `within_tool_loop`, final answer | refreshed, never deprioritized | deprioritized | deprioritized |
 
 - With `within_tool_loop`, the request's own prompt state is deprioritized. After a tool call, the next request resumes from the output state; after a final answer, from the tool loop's first prompt state.
-- With `None`, `always` or `never`, the prompt state is refreshed. It is freed when decode moves past it, so by the finish it is already old, yet it is still the resume point for short outputs, which leave no output state, and for retries and edits.
+- With `None`, `always` or `never`, the prompt state is refreshed. A refresh holds no extra memory; it only moves a cached state up the eviction order. The prompt state is freed when decode moves past it, so without a refresh it looks old at finish. Yet it is the resume point for outputs that cross no block boundary, for clients that rewrite their history, and for unlabelled traffic that never reuses outputs. The `always` table under Simulated gains shows the effect.
 - `always` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the prompt state under `always` increased recompute in simulation.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim, whatever the template.
 
