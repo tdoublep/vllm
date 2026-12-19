@@ -54,8 +54,6 @@ Popular models differ, even within one family:
 
 Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_thinking`), Nemotron-3 (`truncate_history_thinking`) and DeepSeek-V4.1 (`drop_thinking`). DeepSeek-V4.1 keeps reasoning only when the request has tools.
 
-Found by rendering a conversation with reasoning, a tool call, a tool result and a new user message through each model's vLLM renderer and reading the result.
-
 Clients can override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
 
 #### What LRU eviction gets wrong
