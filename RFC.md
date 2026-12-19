@@ -2,10 +2,7 @@
 
 ### Motivation.
 
-A follow-up request can hit the prefix cache only within its **longest common prefix** with the earlier request: the tokens its prompt repeats verbatim. Where that prefix ends depends on two facts:
-
-- **What later prompts do with earlier reasoning.** Chat templates differ. Some keep the reasoning of earlier outputs in later prompts. Some drop it once a new user message follows. Some always drop it. A client that builds or rewrites its own history decides this itself.
-- **How the output ended.** A tool call is followed by a tool result. A final answer is followed by a new user message. For templates that drop reasoning at each new user message, this decides whether the reasoning survives.
+#### Tool loops
 
 A **tool loop** is the run of requests that answers one user message. Each tool call adds a request, and a final answer ends the loop. If the model answers without calling a tool, the loop is a single request. Each request's prompt is the conversation so far:
 
@@ -15,6 +12,13 @@ user1   request 1 → tool call    → tool result   ┐
         request 3 → final answer                 ┘
 user2   request 4 → final answer                 ─ tool loop 2 (a single request)
 ```
+
+#### Where the common prefix ends
+
+A follow-up request can hit the prefix cache only within its **longest common prefix** with the earlier request: the tokens its prompt repeats verbatim. Where that prefix ends depends on two facts:
+
+- **What later prompts do with earlier reasoning.** Chat templates differ. Some keep the reasoning of earlier outputs in later prompts. Some drop it once a new user message follows. Some always drop it. A client that builds or rewrites its own history decides this itself.
+- **How the output ended.** A tool call is followed by a tool result. A final answer is followed by a new user message. For templates that drop reasoning at each new user message, this decides whether the reasoning survives.
 
 Together, the two facts give four cases. The table shows where the common prefix with the next request ends in each:
 
@@ -50,6 +54,8 @@ request 2  sys user1 answer1 user2 │ …
            ═════════  common prefix: request 1's prompt
 ```
 
+#### How popular models treat earlier reasoning
+
 Popular models differ, even within one family:
 
 | Model | Earlier reasoning, by default | Changed by |
@@ -76,6 +82,8 @@ Popular models differ, even within one family:
 Found by rendering a conversation with reasoning, a tool call, a tool result and a new user message through each model's vLLM renderer and reading the result.
 
 Clients can override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
+
+#### What LRU eviction gets wrong
 
 The KV cache manager knows neither fact, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
