@@ -66,10 +66,10 @@ On hybrid models, LRU also gets the other end wrong. A hybrid model can resume o
 tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
 Mamba states:   P1  O1         P2  O2         P3  O3
                 ▲
-                the next question resumes here; it is the oldest, so LRU evicts it first
+                the next tool loop resumes here; it is the oldest, so LRU evicts it first
 ```
 
-`P` is a request's prompt state, `O` its output state. The next question needs `P1`, but no later request in the loop touches it, so it is the oldest. If `P1` is gone when the next question arrives, that question recomputes the whole tool loop. Attention-only models avoid this: every later request in the loop starts with the KV blocks of the first prompt and hits them, which keeps them recently used.
+`P` is a request's prompt state, `O` its output state. The next tool loop, which starts with the next user message, needs `P1`. No later request in this loop touches it, so it is the oldest. If `P1` is gone when the next user message arrives, the next tool loop recomputes all of this one. Attention-only models avoid this: every later request in the loop starts with the KV blocks of the first prompt and hits them, which keeps them recently used.
 
 Under memory pressure, LRU therefore evicts needed content first and unreachable content last.
 
