@@ -73,28 +73,29 @@ Mamba states under block-based lookup:
 
 Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the reuse point hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so dense models need both rows.
 
-**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements hybrid models under block-based lookup in one change, with measurements. It is split for review.
+**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 and 7 in one change. For review, it is split as follows.
 
-Principles:
+| PR | Change | After | Applies to |
+|---|---|---|---|
+| 1 | Add `prior_reasoning`. Act on `always_dropped`. | – | hybrid models, block-based lookup |
+| 2 | Add `tool_call_end_token_ids`. Act on `dropped_at_user`. | 1 | hybrid models, block-based lookup |
+| 3 | Python frontend: fill in both fields from the chat template. | 2 | all models |
+| 4a | Rust frontend: forward both fields. | 1 | all models |
+| 4b | Rust frontend: fill in both fields from the chat template. | 3 | all models |
+| 5 | Deprioritize unreachable attention KV. | 2 | all models, block-based lookup |
+| 6 | Rules (a) and (b) in snapshot mode. | 1, #74749 | all models, snapshot mode |
+| 7 | Refresh the prompt state when no label is set ([#73684](https://github.com/vllm-project/vllm/pull/73684)). | – | hybrid models, block-based lookup |
 
-- **API first.** Field names and values are public and hard to change. This RFC settles them before any PR adds them.
-- **Opt-in.** Each PR changes behaviour only for labelled requests, so it can be reviewed and benchmarked alone with a client that sets the fields. Existing deployments are unaffected until the template default (PR 3).
-- **No unused API.** Each field lands with its first consumer.
-- **Rule before default.** The template default turns the rule on for all clients, so it lands after the rule has been reviewed and measured with client-set fields.
-- **Small first.** Outputs that are never repeated need only a refresh and a deprioritize at finish. Tool loops need tracking of which request continues which, the largest piece of engine code.
-- **Later consumers are engine-only.** Once the fields and the default exist, attention KV and snapshot mode need no API or frontend changes.
+Why this order:
 
-PRs:
-
-1. **Add the `prior_reasoning` field; handle outputs that are never repeated** (block-based lookup, hybrid models). Adds the field to `SamplingParams` and both endpoints. The engine acts on one value only, `always_dropped`: at finish it refreshes the prompt state and deprioritizes the output state (`BlockPool.refresh_blocks`, `MambaManager`). Other values behave as unset. Useful on its own for clients that resend recorded responses, such as agent harnesses and trace replays. Validated with such a client setting the field.
-2. **Handle tool loops** (block-based lookup, hybrid models; after 1). Adds `tool_call_end_token_ids` and the tracking of tool loops, and makes the engine act on `dropped_at_user`: keep the tool loop's first prompt state fresh, and deprioritize the loop's other states after a final answer. Validated with a client that sets both fields on agentic traffic.
-3. **Fill in the fields from the chat template, Python frontend** (after 2). Adds the template check and `Parser.tool_call_end_token`. A value set by the client always wins. The check runs only when prefix caching is on and the engine acts on the label for this model. This turns on 1 and 2 for clients that set nothing. Validated by classification tests over popular templates, the check's cost, and an unmodified chat client.
-4. **Rust frontend.** (a) After 1: forward both fields. Without this, the Rust frontend, which `vllm serve` uses by default, silently drops them. (b) After 3: fill in the fields from the chat template, as in 3, through the Rust chat renderer.
-5. **Deprioritize unreachable attention KV, block-based lookup** (after 2, which tracks where the tool loop starts). Applies rule (a) to attention KV blocks. This is the first change that helps dense models; it also covers the attention layers of hybrid models. Validated on a dense model with agentic traffic.
-6. **Snapshot mode** (after 1 and #74749, with its author). Rules (a) and (b) in `SnapshotIndex`, for all models, with no API changes. #74749 makes snapshot mode the default on supported layouts, so this is what most users would run. It can proceed in parallel with 2–5.
-7. **Refresh the prompt state when no label is set** ([#73684](https://github.com/vllm-project/vllm/pull/73684), independent). At finish, refresh the request's prompt state even without a label. This changes behaviour for all unlabelled traffic, based on a heuristic, so it is reviewed on its own. Until 3 and 4(b) land, it is the only part that helps clients that set nothing.
-
-Dependencies: 1 → 2 → 3 → 4(b); 1 → 4(a); 2 → 5; 1 and #74749 → 6; 7 independent.
+- **The API is settled first.** The fields are public. This RFC fixes their names and values before PR 1 adds them.
+- **Each PR is opt-in.** It changes behaviour only for requests with a label, and can be benchmarked with a client that sets the fields.
+- **Each field lands with its first use.** PR 1 adds `prior_reasoning`; PR 2 adds `tool_call_end_token_ids`.
+- **The smallest engine change comes first.** `always_dropped` needs only a refresh and a deprioritize at finish. `dropped_at_user` also needs tool-loop tracking.
+- **The default comes after the rule.** PR 3 turns PRs 1–2 on for every client, so it lands after they are reviewed and measured.
+- **The Rust frontend forwards the fields early.** It is the default frontend of `vllm serve`. Without PR 4a, it silently drops client-set fields.
+- **Later PRs are engine-only.** PRs 5 and 6 need no API or frontend changes. PR 6 can run in parallel with PRs 2–5; it matters most if #74749 makes snapshot mode the default.
+- **PR 7 is independent.** It changes behaviour for all unlabelled traffic, on a heuristic, so it is reviewed on its own.
 
 ### Feedback Period.
 
