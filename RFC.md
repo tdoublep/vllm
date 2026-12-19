@@ -6,7 +6,7 @@ In multi-turn chat and agent sessions, how much of each prompt the prefix cache 
 
 #### Tool loops
 
-A **tool loop** is the run of requests that answers one user message. Each tool call adds a request, and a final answer ends the loop. If the model answers without calling a tool, the loop is a single request. Each request's prompt is the conversation so far:
+A **tool loop** is a run of requests that answers one user message. Each tool call adds a request, and a final answer ends the loop. If the model answers without calling a tool, the loop is a single request. Each request's prompt is the conversation so far:
 
 ```
 user1   request 1 → tool call    → tool result   ┐
