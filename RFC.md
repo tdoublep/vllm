@@ -7,12 +7,14 @@ In a multi-turn chat or agent session, the next request reuses the cached prefix
 - **what happens to earlier reasoning**: whether the next prompt repeats the earlier output, including its reasoning, verbatim. The chat template decides this when the server renders the conversation; a client that builds its own prompts, or rewrites its history before sending it, decides it itself;
 - **how the output ended**: with a tool call (the next prompt adds a tool result, and the *tool loop* continues) or with a final answer (the next prompt adds a new user message). A tool loop is the run of requests that answers one user message.
 
-| Earlier reasoning in the next prompt | Output ends in | Next request reuses the cache up to |
+| Chat template (or client) | Output ends in | Next request reuses the cache up to |
 |---|---|---|
 | keeps reasoning | anything | the end of the output |
 | drops reasoning at each new user message | tool call | the end of the output |
 | drops reasoning at each new user message | final answer | the end of the prompt of the tool loop's **first** request |
 | always drops reasoning | anything | the end of the request's own prompt |
+
+The first column is usually decided by the chat template; a client that builds or rewrites its own history decides it instead.
 
 Qwen3, Qwen4 with `preserve_thinking: false` and Nemotron-3 (default `truncate_history_thinking: true`) have templates that drop reasoning at each new user message. Clients can drop it regardless of the template: agent harnesses that strip reasoning from their history, compact it, or resend recorded responses instead of the model's outputs (as trace replays do) never repeat it.
 
