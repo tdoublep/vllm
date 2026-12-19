@@ -58,7 +58,7 @@ For the Mamba states, with the block-based lookup:
 | `dropped_at_user`, tool call | deprioritized once an output state exists | normal LRU | refreshed, never deprioritized |
 | `dropped_at_user`, final answer | deprioritized | deprioritized | refreshed, never deprioritized |
 
-- `kept` behaves like `None`. In simulation, deprioritizing a superseded prompt state under `kept` cost up to 16% more recompute than #73684, because clients often edit, truncate or regenerate the last turn.
+- `kept` behaves like `None`. Deprioritizing a superseded prompt state under `kept` increased recompute in simulation, because clients often edit, truncate or regenerate the last turn.
 - Content is deprioritized, not skipped: a retry or regenerate can still hit it, and it is evicted right after uncached blocks.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim whatever the template, so its own latest state is the most certain reuse in the cache.
 
@@ -71,55 +71,28 @@ For the Mamba states, with the block-based lookup:
 
 Snapshot mode does (a) most precisely: its tree knows which attention blocks a live prefix still shares. The block-based lookup knows only which of the request's blocks are free, which is enough because blocks past the reuse point hold this conversation's unreachable output. In #74749's default (`auto`) mode, a model with a single full-attention group keeps the block-based path, so both rows matter for dense models.
 
-#### Results so far
+**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements the block-based part for hybrid models in one change and carries the measurements. For review it is split along the following lines.
 
-All results are on hybrid models; there are no dense-model measurements yet. One GB200 per server, Qwen4-35B-A3B unless noted, Python frontend (`VLLM_USE_RUST_FRONTEND=0`) in every arm. *Computed prompt tokens* are prompt tokens not served from the prefix cache. The KV cache is limited to a multiple of the workload's working set (peak blocks held by running requests), so cached history competes for the rest. Full setup, all experiments, repeats and reproduction commands are in [#75697](https://github.com/vllm-project/vllm/pull/75697).
+Principles:
 
-**Block-based lookup, Q&A tool loop.** A synthetic agent client: 96 sessions over a 16k-token document, four questions each, answered with two tools; `preserve_thinking: false`, so the frontend sets `dropped_at_user`. KV cache 1.6× the working set.
+- **The API is decided first.** The field names and values are the only part that is hard to change later: they are on public endpoints, and clients will start setting them. This RFC settles them before any PR adds them.
+- **Every PR is opt-in.** Behaviour changes only for requests that carry a label. Each PR can be reviewed and benchmarked on its own with a client that sets the label, and nothing changes for existing deployments until the frontend default lands.
+- **A field lands with its first consumer.** `prior_reasoning` comes with `always_dropped`, and `tool_call_end_token_ids` with `dropped_at_user`, so no PR adds API that does nothing.
+- **The engine rule lands before the default that switches it on.** The frontend default turns the rule on for every client that sends nothing, so it comes after the behaviour it enables has been reviewed and measured with client-set labels.
+- **Smallest engine change first.** `always_dropped` needs only a refresh and a deprioritize at finish. `dropped_at_user` adds tool-loop tracking, the largest piece of engine code, and gets its own review.
+- **One signal, several consumers.** The fields and the frontend default are shared, so each later consumer (attention KV, snapshot mode) is engine-only.
 
-| Build | Computed prompt tokens | Mean TTFT, new questions | p90 TTFT, new questions |
-|---|---|---|---|
-| #73684 | −1.7% | +0.6% | +2.2% |
-| #75697 | **−33.2%** | **−14.3%** | **−18.6%** |
+The PRs:
 
-Changes vs main. Main: 8.47 M computed prompt tokens, mean TTFT 0.453 s. Two runs per arm, which differ by up to 2.8%.
+1. **`prior_reasoning` with `always_dropped`** (block-based lookup, hybrid models). Adds the field to `SamplingParams` and both endpoints, `BlockPool.refresh_blocks`, and in `MambaManager` the `always_dropped` row of the table above: refresh the prompt state and deprioritize the output state at finish. It is the smallest change that gives the field a consumer, and it serves clients that need no server-side detection at all: trace replays and harnesses that resend recorded responses. Validated with such clients setting the label.
+2. **`dropped_at_user`** (block-based lookup, hybrid models; after 1). Adds `tool_call_end_token_ids`, tool-loop tracking in the existing superseded-state table, and the `dropped_at_user` rows: keep the tool loop's first prompt state fresh, and deprioritize the loop's other states after a final answer. Validated with a client that sets the label on agentic traffic whose reasoning is dropped at user turns.
+3. **Python frontend default** (after 2). The probe check, cached per template, `chat_template_kwargs` and `reasoning_effort`; `Parser.tool_call_end_token`; a client-set value always wins. Runs only when prefix caching is on and the model has a consumer for the label. This turns 1–2 on for unmodified clients. Validated by classification tests over the templates of popular models, the probe's cost, and an unmodified chat client.
+4. **Rust frontend.** (a) Forward both fields, right after 1: small, and without it client-set labels are silently dropped on `vllm serve`'s default frontend. (b) The template default through the Rust chat renderer, after 3; needs the Rust frontend owners.
+5. **Unreachable output KV, block-based lookup** (after 2, which provides the tool loop's start). Part (a) for attention KV: at finish, deprioritize the request's free KV blocks past the predicted reuse point. This is the first consumer for dense models, and it also covers the attention layers of hybrid models. Validated on a dense model with agentic traffic.
+6. **Snapshot mode** (after 1 and #74749, in coordination with its author). Parts (a) and (b) in `SnapshotIndex`, for hybrid and dense models, with no new API. Because #74749 proposes snapshot mode as the default on supported layouts, this is the version most users would run, so it can proceed in parallel with 2–5.
+7. **Unknown label** ([#73684](https://github.com/vllm-project/vllm/pull/73684), independent). Refresh the prompt state at finish when no label is set. It is the only piece that changes behaviour for unlabelled traffic, on a heuristic rather than on the signal, so it is reviewed on its own merits. Until 3 and 4(b) land, it is the only part that helps deployments whose clients send no label.
 
-**Block-based lookup, Claude Code trace replay, reasoning dropped at user turns.** Recorded sessions over `/v1/completions`, 16 at a time, the model's own outputs spliced into later prompts; at a modelled user turn the prompt keeps only the tool loop's first prompt. The client sets `dropped_at_user`. KV cache 2.0× the working set.
-
-| Build | Computed prompt tokens | Mean TTFT, user turns | p90 TTFT, user turns |
-|---|---|---|---|
-| #73684 | −1.8% | −14.1% | −14.3% |
-| #75697 | **−20.4%** | **−50.8%** | **−45.8%** |
-
-Changes vs main. Main: 25.58 M computed prompt tokens, mean TTFT for user turns 0.877 s.
-
-**Block-based lookup, AgentX on the Claude Code traces.** 28 users, full KV cache, three runs per arm. AgentX sends recorded responses, so `always_dropped` describes this traffic, but the template check reads Qwen4's default template as `kept`. This is the case for a client-set label: only the client knows it rewrites its history.
-
-| Build | Total tokens per second | P90 interactivity | Mean TTFT |
-|---|---|---|---|
-| #73684 | +13.0% | +38.4% | −21.3% |
-| #75697, label from the template (`kept`) | +10.9% | +36.3% | −17.9% |
-| #75697, label set by the client (`always_dropped`) | **+15.7%** | **+47.1%** | **−26.2%** |
-
-Changes vs main. Main: 140,657 total tokens per second, mean TTFT 1.09 s. Runs of one arm vary by up to 4.1% in throughput. With `kept`, #75697 runs the same code as #73684.
-
-**Block-based lookup, large blocks: Nemotron-3-Super-120B-A12B-FP8**, Q&A tool loop as above, 8,320-token blocks, KV cache 1.3× the working set.
-
-| Build | Computed prompt tokens | Mean TTFT, new questions |
-|---|---|---|
-| #73684 | −3.2% | −0.5% |
-| #75697 | −0.6% | −0.1% |
-
-Changes vs main. Two runs per arm, which differ by up to 5.2%, so all builds are within noise. 83% of tool loops stay inside one block, where the loop's first prompt state is also every later request's prompt state, and only 3% of outputs cross a block boundary.
-
-**Snapshot mode, Q&A tool loop** (#74749 at `8dce7f2224` with part (b) only; `dropped_at_user` from the frontend; KV cache 1.6× the working set; one run per arm).
-
-| Build | Computed prompt tokens | Share of prompt tokens from cache, new questions |
-|---|---|---|
-| #74749 | baseline | 0.199 |
-| #74749 + refresh gated on the label | **−16.7%** | **0.366** |
-
-#74749: 7.41 M computed prompt tokens.
+Dependencies: 1 → 2 → 3 → 4(b); 1 → 4(a); 2 → 5; 1 and #74749 → 6; 7 independent.
 
 ### Feedback Period.
 
@@ -135,14 +108,14 @@ _To fill in._
 
 1. **Where the fields live.** Neither is a sampling parameter. Should they go in `SamplingParams` (as in #75697), or in a separate per-request cache hint that the KV cache manager reads?
 2. **Field shape.** `prior_reasoning` states a fact about the conversation, not a cache instruction, so clients can set it without knowing cache internals, and the engine can change its policy per model and mode. Is that the right level, or should clients state where the next request will resume?
-3. **Server-side default by probing.** Rendering a probe conversation is cheap and cached but heuristic. Alternatives: a per-model declaration (for example in the reasoning parser), or no server-side default at all (client-set only). A wrong `dropped_at_user` label on traffic that does repeat outputs cost up to 8% more recompute than main in simulation; a wrong `kept` costs nothing, because `kept` is a no-op.
+3. **Server-side default by probing.** Rendering a probe conversation is cheap and cached but heuristic. Alternatives: a per-model declaration (for example in the reasoning parser), or no server-side default at all (client-set only). A wrong `dropped_at_user` label on traffic that does repeat outputs costs some recompute; a wrong `kept` costs nothing, because `kept` is a no-op.
 4. **Learning instead of declaring.** Should the server also infer the label from observed hits when neither the client nor the template check provides one?
 5. **Rust frontend.** `vllm serve` now uses the Rust frontend by default, which forwards neither field. It needs a pass-through first, so client-set values are not silently dropped, and then the template check through its chat renderer. Who should own that?
 6. **Snapshot mode first?** With #74749 proposed as the default on supported layouts, should the rule land in its `SnapshotIndex` first, with the block-based version following, or in parallel?
 **Alternatives considered**
 
 - **Skip caching unreachable output** instead of deprioritizing it. Rejected: deprioritizing never loses a hit and still serves retries.
-- **Refresh the tool loop's first prompt state without the label.** In snapshot mode it reduced computed prompt tokens by 17% when reasoning was dropped at user messages, but increased them by 11% when it was kept, where nothing resumes from that state.
+- **Refresh the tool loop's first prompt state without the label.** It helps when reasoning is dropped at user messages but costs recompute when it is kept, where nothing resumes from that state.
 - **Cost guards** on keeping the tool loop's first prompt state (keep it only if the next-older cached state is far enough back): no gain in simulation, so dropped.
 - **Related work, different mechanism:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or how they are ordered, but none uses how the next prompt will render the output.
 
@@ -150,15 +123,3 @@ _To fill in._
 
 - **Preemption priority.** A preempted request's own latest state should outrank the protected tool-loop state, since its reuse is near-certain and preemption happens under memory pressure.
 - **Re-rendered tool calls.** If the template renders a parsed tool call differently from the generated tokens, the follow-up diverges inside the output and reuses less than predicted. The probe compares reasoning and answer text only.
-
-**Proposed PR sequence**
-
-Each PR is a no-op unless the field is set, and each adds a field together with its first consumer.
-
-1. **`prior_reasoning` and `always_dropped`.** The field, client-set only, on both endpoints. In `MambaManager`: refresh the prompt state and deprioritize the output state at finish. Evidence: AgentX with the client setting `always_dropped` (+15.7% throughput vs main) and trace replay with recorded responses (−28% computed prompt tokens). It settles the field's name and values on the smallest change.
-2. **`dropped_at_user`.** `tool_call_end_token_ids`, tool-loop tracking in the superseded-state table, and keeping the loop's first prompt state. Evidence: trace replay with the client setting the field (−20% computed prompt tokens).
-3. **Python frontend default.** The probe check and `Parser.tool_call_end_token`. Turns 1–2 on for clients that set nothing. Evidence: the Q&A tool loop (−33%).
-4. **Rust frontend.** Forward the fields (after 1), then the template default (after 3).
-5. **Unreachable output KV, block-based lookup.** Part (a) for attention KV blocks, for dense and hybrid models. Not implemented or measured yet.
-6. **Snapshot mode** (after #74749): parts (a) and (b) in `SnapshotIndex`, for hybrid and dense models. A prototype of (b) exists; (a) is not implemented.
-7. **Unknown label** ([#73684](https://github.com/vllm-project/vllm/pull/73684)): refresh the prompt state at finish when no label is set. Independent of 1–6; it is the only piece that helps deployments that set no label, including all Rust-frontend ones until 4 lands.
