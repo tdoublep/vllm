@@ -54,12 +54,12 @@ Popular models differ, even within one family:
 
 Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_thinking`), Nemotron-3 (`truncate_history_thinking`) and DeepSeek-V4.1 (`drop_thinking`). DeepSeek-V4.1 keeps reasoning only when the request has tools. Clients can also override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
 
-#### Problems with LRU eviction
+#### The problem with LRU eviction
 
-The KV cache manager knows neither what later prompts do with earlier reasoning nor how an output ended, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
+The KV cache manager knows neither what later prompts do with earlier reasoning nor how an output ended. LRU ranks cached content by recency alone, so under memory pressure it evicts content the next request needs. Recency gets the ranking wrong in two cases:
 
-1. **Unreachable output survives (all models).** When the next prompt drops a finished request's reasoning, everything the request cached past their common prefix can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states. The request frees all its blocks when it finishes, so this unreachable content is the newest in the cache. LRU evicts the oldest content first, so other cached prefixes, which might still be hit, are evicted before it.
-2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Attention-only models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
+1. **Unreachable output is the newest content (all models).** When the next prompt drops a finished request's reasoning, everything the request cached past their common prefix can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states. The request frees all its blocks when it finishes, so this content is the newest in the cache, and LRU evicts other sessions' cached prefixes before it.
+2. **The resume point is the oldest content (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Attention-only models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
 
    For example, a tool loop of three requests caches these Mamba states, from first to last:
 
@@ -71,7 +71,7 @@ The KV cache manager knows neither what later prompts do with earlier reasoning 
    ```
    `P` is a request's prompt state, `O` its output state.
 
-Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has both problems.
+Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has the same problem.
 
 The client knows what it does with reasoning. The server knows the chat template. The engine sees how the output ended. None of this reaches the KV cache manager today.
 
