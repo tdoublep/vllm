@@ -62,14 +62,14 @@ For the Mamba states, with the block-based lookup:
 - Content is deprioritized, not skipped: a retry or regenerate can still hit it, and it is evicted right after uncached blocks.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim whatever the template, so its own latest state is the most certain reuse in the cache.
 
-**4. Where each part applies.** The fields and the frontend check are shared. The rule needs one implementation per prefix-caching mode:
+**4. Where each part applies.** The fields and the frontend check are shared by all models and modes. The rule is implemented once per prefix-caching mode:
 
 | Mode | Hybrid models | Dense models |
 |---|---|---|
-| Block-based lookup (main today; `--prefix-caching-mode block` after #74749) | (a) for Mamba states and (b): draft [#75697](https://github.com/vllm-project/vllm/pull/75697). Output attention KV left in normal LRU. | (a) for output KV blocks: possible, not implemented |
-| Snapshot mode | (a) for output snapshots and their unshared attention KV, and (b): prototype of (b) on an earlier #74749 head | (a) for output snapshots and their unshared KV: not implemented |
+| Block-based lookup (main today; `--prefix-caching-mode block` after #74749) | (a) deprioritize the output's Mamba states and its free attention KV blocks past the predicted reuse point; (b) the Mamba state table above | (a) deprioritize the output's free KV blocks past the predicted reuse point |
+| Snapshot mode | (a) demote the output's snapshots and free or demote the attention KV no live prefix shares; (b) refresh the tool loop's first snapshot | (a) as for hybrid models |
 
-Snapshot mode is the natural home for (a): its tree knows which attention blocks a live prefix still shares, so it can free or demote the rest of an unreachable output. In #74749's default (`auto`) mode, a model with a single full-attention group keeps the block-based path, so dense models get snapshot behaviour only with `--prefix-caching-mode snapshot`.
+Snapshot mode does (a) most precisely: its tree knows which attention blocks a live prefix still shares. The block-based lookup knows only which of the request's blocks are free, which is enough because blocks past the reuse point hold this conversation's unreachable output. In #74749's default (`auto`) mode, a model with a single full-attention group keeps the block-based path, so both rows matter for dense models.
 
 #### Results so far
 
@@ -139,8 +139,6 @@ _To fill in._
 4. **Learning instead of declaring.** Should the server also infer the label from observed hits when neither the client nor the template check provides one?
 5. **Rust frontend.** `vllm serve` now uses the Rust frontend by default, which forwards neither field. It needs a pass-through first, so client-set values are not silently dropped, and then the template check through its chat renderer. Who should own that?
 6. **Snapshot mode first?** With #74749 proposed as the default on supported layouts, should the rule land in its `SnapshotIndex` first, with the block-based version following, or in parallel?
-7. **Dense models with the block-based lookup.** Part (a) would mean deprioritizing an unreachable output's KV blocks at finish, which only needs the tool loop's start position. Is that worth doing there, or should dense models get it only through snapshot mode?
-
 **Alternatives considered**
 
 - **Skip caching unreachable output** instead of deprioritizing it. Rejected: deprioritizing never loses a hit and still serves retries.
@@ -148,13 +146,10 @@ _To fill in._
 - **Cost guards** on keeping the tool loop's first prompt state (keep it only if the next-older cached state is far enough back): no gain in simulation, so dropped.
 - **Related work, different mechanism:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or how they are ordered, but none uses how the next prompt will render the output.
 
-**Not covered yet**
+**Open design points**
 
-- Dense models: no implementation and no measurements.
-- Unreachable output attention KV on hybrid models: not handled with the block-based lookup.
-- Preempting workloads: none of the runs preempted, so the rule for preempted requests is untested.
-- Tool calls that the template re-renders differently from the generated tokens: the follow-up then diverges inside the output and reuses less. The probe compares reasoning and answer text only.
-- Real traces through the chat endpoint: the trace replays above model the template on the client.
+- **Preemption priority.** A preempted request's own latest state should outrank the protected tool-loop state, since its reuse is near-certain and preemption happens under memory pressure.
+- **Re-rendered tool calls.** If the template renders a parsed tool call differently from the generated tokens, the follow-up diverges inside the output and reuses less than predicted. The probe compares reasoning and answer text only.
 
 **Proposed PR sequence**
 
@@ -164,5 +159,6 @@ Each PR is a no-op unless the field is set, and each adds a field together with 
 2. **`dropped_at_user`.** `tool_call_end_token_ids`, tool-loop tracking in the superseded-state table, and keeping the loop's first prompt state. Evidence: trace replay with the client setting the field (−20% computed prompt tokens).
 3. **Python frontend default.** The probe check and `Parser.tool_call_end_token`. Turns 1–2 on for clients that set nothing. Evidence: the Q&A tool loop (−33%).
 4. **Rust frontend.** Forward the fields (after 1), then the template default (after 3).
-5. **Snapshot mode** (after #74749): parts (a) and (b) in `SnapshotIndex`, for hybrid and dense models.
-6. **Unknown label** ([#73684](https://github.com/vllm-project/vllm/pull/73684)): refresh the prompt state at finish when no label is set. Independent of 1–5; it is the only piece that helps deployments that set no label, including all Rust-frontend ones until 4 lands.
+5. **Unreachable output KV, block-based lookup.** Part (a) for attention KV blocks, for dense and hybrid models. Not implemented or measured yet.
+6. **Snapshot mode** (after #74749): parts (a) and (b) in `SnapshotIndex`, for hybrid and dense models. A prototype of (b) exists; (a) is not implemented.
+7. **Unknown label** ([#73684](https://github.com/vllm-project/vllm/pull/73684)): refresh the prompt state at finish when no label is set. Independent of 1–6; it is the only piece that helps deployments that set no label, including all Rust-frontend ones until 4 lands.
