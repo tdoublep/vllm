@@ -58,9 +58,9 @@ Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_
 
 LRU ranks cached content by recency. When later prompts keep reasoning, that is the right order: the next request extends the newest content.
 
-When later prompts drop reasoning, LRU ranks the cache backwards. The output past the next request's common prefix is the newest content, and it can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
+When later prompts drop reasoning, the newest content is the output past the next request's common prefix, and it can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
 
-On hybrid models, LRU also gets the other end wrong. A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. For example, a tool loop of three requests caches these Mamba states, from first to last:
+On hybrid models, the oldest content can also be what the next request needs. A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. For example, a tool loop of three requests caches these Mamba states, from first to last:
 
 ```
 tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
