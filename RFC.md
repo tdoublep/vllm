@@ -2,14 +2,14 @@
 
 ### Motivation.
 
-A follow-up request reuses the prefix cache only as far as its prompt repeats the earlier request token for token. We call that position the **reuse point**. It depends on two facts:
+A follow-up request can hit the prefix cache only within its **longest common prefix** with the earlier request: the tokens its prompt repeats verbatim. Where that prefix ends depends on two facts:
 
 - **What later prompts do with earlier reasoning.** Templates keep it, always drop it, or drop it at each new user message. A client that builds or rewrites its own history decides this itself.
 - **How the output ended.** A tool call is followed by a tool result. A final answer is followed by a new user message. For templates that drop reasoning at each new user message, this decides whether the reasoning survives.
 
 A **tool loop** is the run of requests that answers one user message: zero or more tool calls, then a final answer.
 
-| Chat template (or client) | Output ends in | Reuse point of the next request |
+| Chat template (or client) | Output ends in | Common prefix with the next request ends at |
 |---|---|---|
 | keeps reasoning | anything | end of the output |
 | drops reasoning at each new user message | tool call | end of the output |
@@ -18,9 +18,9 @@ A **tool loop** is the run of requests that answers one user message: zero or mo
 
 For example, Qwen3, Qwen4 with `preserve_thinking: false` and Nemotron-3 drop reasoning at each new user message. Agent harnesses that strip, compact or replace their history drop it whatever the template does.
 
-The KV cache manager knows neither fact, so eviction ignores the reuse point. Under memory pressure this wastes cache in two ways:
+The KV cache manager knows neither fact, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
-1. **Unreachable output survives (all models).** Cached content past the reuse point can never be hit. It was freed last, so LRU evicts it last, after other sessions' prefixes that would be hit. On a dense model this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
+1. **Unreachable output survives (all models).** Cached content past the common prefix can never be hit. It was freed last, so LRU evicts it last, after other sessions' prefixes that would be hit. On a dense model this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
 2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Dense models do not have this problem: every block is a resume point, and every request in the loop refreshes the shared prefix.
 
 Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has both problems.
@@ -45,7 +45,7 @@ The fields describe the conversation, not the cache, so they apply to every mode
 
 **3. Engine rule.** At a normal finish (stopped, length-capped, repetition), the KV cache manager:
 
-- **(a) deprioritizes unreachable output** (all models): everything it cached past the reuse point;
+- **(a) deprioritizes unreachable output** (all models): everything it cached past the next request's common prefix;
 - **(b) refreshes the prompt state the next request may resume from** (hybrid models): the tool loop's first prompt state after a `dropped_at_user` final answer, otherwise the request's own.
 
 *Deprioritize* moves blocks to the evict-first end of the free queue, right after uncached blocks. *Refresh* moves them to the evict-last end, as if just freed.
@@ -71,10 +71,10 @@ Mamba states under block-based lookup:
 
 | Mode | Hybrid models | Dense models |
 |---|---|---|
-| Block-based lookup (main; `--prefix-caching-mode block` after #74749) | (a) the output's Mamba states and free attention KV blocks past the reuse point; (b) the table above | (a) the output's free KV blocks past the reuse point |
+| Block-based lookup (main; `--prefix-caching-mode block` after #74749) | (a) the output's Mamba states and free attention KV blocks past the common prefix; (b) the table above | (a) the output's free KV blocks past the common prefix |
 | Snapshot mode | (a) the output's snapshots and the attention KV no live prefix shares; (b) the tool loop's first snapshot | (a) as for hybrid models |
 
-Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the reuse point hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so dense models need both rows.
+Snapshot mode is the more precise of the two, because its tree knows which blocks a live prefix still shares. Under block-based lookup, blocks past the common prefix hold only this conversation's output, so the request's own free blocks suffice. #74749's `auto` mode keeps block-based lookup for models with a single full-attention group, so dense models need both rows.
 
 **5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
 
@@ -111,7 +111,7 @@ _To fill in._
 **Questions for reviewers**
 
 1. **Placement.** Neither field is a sampling parameter. Should they live in `SamplingParams` or in a separate per-request cache hint?
-2. **Level.** `prior_reasoning` states a fact, and the engine chooses the policy. Should clients state the reuse point directly instead?
+2. **Level.** `prior_reasoning` states a fact, and the engine chooses the policy. Should clients state the expected cache hit length directly instead?
 3. **Template default.** Probing is cheap and cached, but heuristic. Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `dropped_at_user` costs recompute; a wrong `kept` costs no more than no label, because the two behave the same.
 4. **Learning.** Should the server infer the label from observed hits when nothing else provides it?
 5. **Rust frontend.** Who should own PR 4?
@@ -122,7 +122,7 @@ _To fill in._
 - **Skip caching unreachable output.** Rejected: deprioritizing never loses a hit and still serves retries.
 - **Refresh the tool loop's first prompt state without a label.** It helps when reasoning is dropped at user messages. It costs recompute when reasoning is kept, because nothing resumes there.
 - **Cost guard:** keep the tool loop's first prompt state only if the next-older cached state is far enough back. No gain in simulation.
-- **Related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
+- **Related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses where the next request's common prefix ends.
 
 **Open design points**
 
