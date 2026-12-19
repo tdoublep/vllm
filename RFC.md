@@ -171,7 +171,7 @@ Two weeks.
 
 1. **Placement.** Neither field affects sampling, but `SamplingParams` already carries a prefix-cache field, `skip_reading_prefix_cache`. Is `SamplingParams` the right home?
 2. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason. Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `within_tool_loop` costs recompute; a wrong `always` costs no more than no label, because the two behave the same.
-3. **Order of modes.** Snapshot mode first, block-based lookup first, or both in parallel?
+3. **Order of modes.** Snapshot mode first, block-based lookup first, both in parallel, or snapshot mode only?
 
 **Alternatives considered**
 
