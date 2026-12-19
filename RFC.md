@@ -144,7 +144,7 @@ Recorded responses, outputs never reused (`never`):
 | Nemotron-3-Nano (2,112) | −34.9% | −16.7% | −4.9% |
 | Nemotron-3-Super FP8 (8,320) | −21.0% | −15.4% | −4.3% |
 
-**6. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. It names the field `prior_reasoning`, with values `kept`, `dropped_at_user` and `always_dropped`. For review, it is split as follows.
+**6. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
 
 | PR | Change | After | Applies to |
 |---|---|---|---|
