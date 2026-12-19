@@ -5,7 +5,7 @@ from pathlib import Path
 
 G = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).parent / "results"
 ARMS = [("main", "main"), ("pr73684", "#73684"), ("new", "new (label from template: kept)"),
-        ("new-ad", "new (label set by client: always_dropped)")]
+        ("new-ad", "new (label set by client: never)")]
 METRICS = [("tput", "Total tokens per second", +1), ("inter", "P90 interactivity", +1),
            ("ttft", "Mean TTFT", -1), ("ttft90", "p90 TTFT", -1), ("reqs", "Requests completed", +1)]
 
@@ -37,7 +37,7 @@ for a, name in ARMS:
     rs = runs.get(a) or []
     if len(rs) > 1:
         t = [r["tput"] for r in rs]
-        spread.append(f"{name.split(' (')[0] if a != 'new-ad' else 'new (always_dropped)'} {100 * (max(t) / min(t) - 1):.1f}%")
+        spread.append(f"{name.split(' (')[0] if a != 'new-ad' else 'new (never)'} {100 * (max(t) / min(t) - 1):.1f}%")
 out.append(f"\nMean of the runs per arm; changes relative to main (positive = better for throughput, "
            f"interactivity and requests; negative = better for TTFT). Main's absolute values: "
            f"{m['tput']:,.0f} total tokens per second, P90 interactivity {m['inter']:.1f} tokens per second per user, "

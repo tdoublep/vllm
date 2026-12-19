@@ -121,7 +121,7 @@ S = [
     ("2. Qwen4-35B-A3B, Q&A tool loop, strip template, full GPU memory", chat_scenario("q-chat-strip-full", [""])),
     ("3. Qwen4-35B-A3B, Claude Code trace replay, strip, 1.6× memory", replay_scenario("q-rep-strip30-1.6R", True)),
     ("4. Qwen4-35B-A3B, Claude Code trace replay, strip, 2.0× memory", replay_scenario("q-rep-strip30-2.0R", True)),
-    ("5. Qwen4-35B-A3B, Claude Code trace replay, recorded (always_dropped), 1.3× memory", replay_scenario("q-rep-recorded-1.3R", False)),
+    ("5. Qwen4-35B-A3B, Claude Code trace replay, recorded (never), 1.3× memory", replay_scenario("q-rep-recorded-1.3R", False)),
     ("6. Nemotron-3-Super-120B-A12B-FP8, Q&A tool loop, strip template, 1.3× memory", chat_scenario("s-chat-strip-1.3x", ["-r1", "-r2"])),
 ]
 print("\n".join(table(t, d, n, rpm="replay" in t) for t, (d, n) in S))

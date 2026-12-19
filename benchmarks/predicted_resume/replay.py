@@ -1,8 +1,8 @@
 # Token-level replay of the AgentX Claude Code traces (cc-traces-weka-062126-256k) against a vLLM
 # /v1/completions endpoint, with the model's generated output spliced into later prompts.
 # Prompt construction (shared with sim.py) is in prompts.py.
-# --prior-reasoning sends `prior_reasoning`; for
-# dropped_at_user, a request whose stream's next request follows within 30 s idle is a tool call
+# --reasoning-reuse sends `reasoning_reuse`; for
+# within_tool_loop, a request whose stream's next request follows within 30 s idle is a tool call
 # (tool_call_end_token_ids unset = unknown, treated as a tool call by the engine), any other a final
 # answer (tool_call_end_token_ids = []).
 #
@@ -37,10 +37,10 @@ ap.add_argument('--strip-idle', type=float, default=None,
 ap.add_argument('--dry-run', action='store_true',
                 help='no server: random outputs, no waits; records prompt overlaps for checking')
 ap.add_argument('--out', required=True)
-ap.add_argument('--prior-reasoning', default='none',
-                choices=['none', 'kept', 'dropped_at_user', 'always_dropped'])
+ap.add_argument('--reasoning-reuse', default='none',
+                choices=['none', 'always', 'within_tool_loop', 'never'])
 ap.add_argument('--tool-idle', type=float, default=30.0,
-                help='dropped_at_user: next same-stream request within this many s = tool call')
+                help='within_tool_loop: next same-stream request within this many s = tool call')
 a = ap.parse_args()
 if a.strip_at_user and a.strip_idle is None:
     a.strip_idle = 30.0
@@ -96,9 +96,9 @@ async def run_trace(sess, ti, deadline, rec):
         body = {'model': a.model, 'prompt': toks, 'max_tokens': out_n, 'min_tokens': out_n,
                 'ignore_eos': True, 'temperature': 0.0, 'stream': True, 'return_token_ids': True,
                 'stream_options': {'include_usage': True}}
-        if a.prior_reasoning != 'none':
-            body['prior_reasoning'] = a.prior_reasoning
-            if a.prior_reasoning == 'dropped_at_user' and pos not in tool_calls:
+        if a.reasoning_reuse != 'none':
+            body['reasoning_reuse'] = a.reasoning_reuse
+            if a.reasoning_reuse == 'within_tool_loop' and pos not in tool_calls:
                 body['tool_call_end_token_ids'] = []
         t0 = time.time(); ttft = None; gen = []; usage = None; err = None
         try:

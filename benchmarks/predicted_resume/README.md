@@ -10,6 +10,11 @@ Python 3.13.18, torch 2.14.0+cu132.
 
 Every arm ran with `VLLM_USE_RUST_FRONTEND=0`.
 
+The results were recorded when the request field was called `prior_reasoning`, with values `kept`,
+`dropped_at_user` and `always_dropped`. It is now `reasoning_reuse`, with values `always`,
+`within_tool_loop` and `never`; the commands below use the new names. The rename changes no
+behaviour.
+
 ## Files
 
 | File | Purpose |
@@ -64,21 +69,21 @@ python chat_bench.py --port 8000 --model Qwen/Qwen4-35B-A3B --out OUT --answer-s
 # q-rep-strip30-*: 16 sessions, 30 min, idle gaps <= 60 s; a user turn is a recorded idle gap
 #   > 30 s, at which the prompt keeps the trace only up to the end of the tool loop's first prompt
 python replay.py --url http://127.0.0.1:8000 --model Qwen/Qwen4-35B-A3B --conc 16 --duration 1800 \
-  --seed 0 --idle-gap-cap 60 --strip-idle 30 --prior-reasoning dropped_at_user --out OUT/requests.jsonl
+  --seed 0 --idle-gap-cap 60 --strip-idle 30 --reasoning-reuse within_tool_loop --out OUT/requests.jsonl
 
 # q-rep-recorded-*: recorded responses instead of model outputs
 python replay.py --url http://127.0.0.1:8000 --model Qwen/Qwen4-35B-A3B --conc 16 --duration 1800 \
-  --seed 0 --idle-gap-cap 60 --no-substitute --prior-reasoning always_dropped --out OUT/requests.jsonl
+  --seed 0 --idle-gap-cap 60 --no-substitute --reasoning-reuse never --out OUT/requests.jsonl
 ```
 
-`--prior-reasoning` was passed only to the PR build. With `chat_bench.py`, the PR's frontend sets
+`--reasoning-reuse` was passed only to the PR build. With `chat_bench.py`, the PR's frontend sets
 the field from the chat template itself.
 
 ## AgentX (table 5)
 
 Setup as in vllm#73684: `agentx-harness==1.0.14`, 28 users, full KV cache, 30 min, 3 runs per arm,
 the four arms side by side on one node, with the GPU placement rotated between repeats. Runs are
-`x-<arm>-r<repeat>`; arm `new-ad` is this PR with the client setting `prior_reasoning`.
+`x-<arm>-r<repeat>`; arm `new-ad` is this PR with the client setting `reasoning_reuse`.
 
 ```bash
 VLLM_USE_RUST_FRONTEND=0 vllm serve Qwen/Qwen4-35B-A3B --max-model-len 262144 \
@@ -90,5 +95,5 @@ agentx profile --url http://127.0.0.1:8000 --endpoint /v1/chat/completions \
   --public-dataset semianalysis_cc_traces_weka_062126_256k --concurrency 28 \
   --benchmark-duration 1800 --trace-idle-gap-cap-seconds 60 --random-seed 0 \
   --output-artifact-dir ./aiperf_artifacts --ui none
-# arm new-ad only: add --extra-inputs prior_reasoning:always_dropped
+# arm new-ad only: add --extra-inputs reasoning_reuse:never
 ```
