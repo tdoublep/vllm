@@ -13,7 +13,7 @@ A **tool loop** is the run of requests that answers one user message. Each tool 
 user1   request 1 → tool call    → tool result   ┐
         request 2 → tool call    → tool result   │ tool loop 1
         request 3 → final answer                 ┘
-user2   request 4 → final answer                 ] tool loop 2 (a single request)
+user2   request 4 → final answer                 ─ tool loop 2 (a single request)
 ```
 
 Together, the two facts give four cases. The table shows where the common prefix with the next request ends in each:
