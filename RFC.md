@@ -82,7 +82,7 @@ The KV cache manager knows neither fact, so eviction ignores where the common pr
 1. **Unreachable output survives (all models).** Cached content past the common prefix can never be hit. Yet it is the most recently used content in the cache: the request's blocks are all freed when it finishes. LRU evicts the oldest content first, so it evicts older cached prefixes, which might still be hit, before this output, which cannot be. On an attention-only model (no Mamba layers) this is all of the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba) it is the output's attention KV and Mamba states.
 2. **The resume point is evicted (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. After a final answer, the next question resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first, and the next question recomputes the whole tool loop. Attention-only models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
 
-   The Mamba states one tool loop caches, in the order it creates them:
+   For example, a tool loop of three requests caches these Mamba states, from first to last:
 
    ```
    tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
