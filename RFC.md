@@ -144,17 +144,18 @@ Recorded responses, outputs never reused (`never`):
 | Nemotron-3-Nano (2,112) | −34.9% | −16.7% | −4.9% |
 | Nemotron-3-Super FP8 (8,320) | −21.0% | −15.4% | −4.3% |
 
-**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–3 in one change. For review, it is split as follows.
+**5. PR sequence.** Draft [#75697](https://github.com/vllm-project/vllm/pull/75697) implements PRs 1–4 in one change. For review, it is split as follows.
 
 | PR | Change | After | Applies to |
 |---|---|---|---|
-| 1 | Add `reasoning_reuse`, set by the client. At finish, refresh every request's prompt state; for `never`, also deprioritize the output state. | – | hybrid models, block-based lookup |
-| 2 | Add `tool_call_end_token_ids` and track tool loops. For `within_tool_loop`, keep the loop's first prompt state, and deprioritize the loop's other states after a final answer. | 1 | hybrid models, block-based lookup |
-| 3 | Python frontend: fill in both fields from the chat template when the client does not set them. | 2 | all models |
-| 4a | Rust frontend: forward both fields to the engine; today it drops them. | 1 | all models |
-| 4b | Rust frontend: fill in both fields from the chat template, as PR 3 does. | 3 | all models |
-| 5 | At finish, deprioritize attention KV blocks past the next request's common prefix. | 2 | all models, block-based lookup |
-| 6 | Apply the same engine rule in snapshot mode (`SnapshotIndex`). | 1, #74749 | all models, snapshot mode |
+| 1 | At finish, refresh every request's prompt state. No API change. | – | hybrid models, block-based lookup |
+| 2 | Add `reasoning_reuse`, set by the client. For `never`, also deprioritize the output state at finish. | 1 | hybrid models, block-based lookup |
+| 3 | Add `tool_call_end_token_ids` and track tool loops. For `within_tool_loop`, keep the loop's first prompt state, and deprioritize the loop's other states after a final answer. | 2 | hybrid models, block-based lookup |
+| 4 | Python frontend: fill in both fields from the chat template when the client does not set them. | 3 | all models |
+| 5a | Rust frontend: forward both fields to the engine; today it drops them. | 2 | all models |
+| 5b | Rust frontend: fill in both fields from the chat template, as PR 4 does. | 4 | all models |
+| 6 | At finish, deprioritize attention KV blocks past the next request's common prefix. | 3 | all models, block-based lookup |
+| 7 | Apply the same engine rule in snapshot mode (`SnapshotIndex`). | 2, #74749 | all models, snapshot mode |
 
 
 ### Feedback Period.
