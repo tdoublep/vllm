@@ -4,8 +4,10 @@
 
 A follow-up request reuses the prefix cache only as far as its prompt repeats the earlier request token for token. We call that position the **reuse point**. It depends on two facts:
 
-- **What later prompts do with earlier reasoning.** Some chat templates keep it, some always drop it, and many drop it only when a new user message arrives. The chat template decides this when the server renders the conversation. A client that builds or rewrites its own history decides it itself.
-- **How the output ended.** This decides what the next prompt adds, and so, for templates that drop reasoning at each new user message, whether the reasoning survives. After a tool call, the next prompt adds a tool result: the **tool loop**, the run of requests that answers one user message, continues, and the reasoning is kept. After a final answer, the next prompt adds a new user message, and the reasoning of the whole tool loop is dropped.
+- **What later prompts do with earlier reasoning.** Templates keep it, always drop it, or drop it at each new user message. A client that builds or rewrites its own history decides this itself.
+- **How the output ended.** A tool call is followed by a tool result. A final answer is followed by a new user message. For templates that drop reasoning at each new user message, this decides whether the reasoning survives.
+
+A **tool loop** is the run of requests that answers one user message: zero or more tool calls, then a final answer.
 
 | Chat template (or client) | Output ends in | Reuse point of the next request |
 |---|---|---|
