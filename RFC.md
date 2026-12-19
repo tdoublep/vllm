@@ -111,7 +111,7 @@ For the Mamba states (hybrid models):
 | `within_tool_loop`, tool call | refreshed, never deprioritized | deprioritized once an output state exists | normal LRU |
 | `within_tool_loop`, final answer | refreshed, never deprioritized | deprioritized | deprioritized |
 
-- With `within_tool_loop`, the request's own prompt state is deprioritized. After a tool call, the next request resumes from the output state; after a final answer, from the tool loop's first prompt state, which is also the fallback.
+- With `within_tool_loop`, the request's own prompt state is deprioritized. After a tool call, the next request resumes from the output state; after a final answer, from the tool loop's first prompt state.
 - With `None`, `always` or `never`, the prompt state is refreshed. It is freed when decode moves past it, so by the finish it is already old, yet it is still the resume point for short outputs, which leave no output state, and for retries and edits.
 - `always` is treated as `None`. Clients often edit, truncate or regenerate the last turn, and deprioritizing the prompt state under `always` increased recompute in simulation.
 - Preempted and aborted requests are unchanged. A preempted request resumes itself verbatim, whatever the template.
