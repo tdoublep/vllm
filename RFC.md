@@ -58,7 +58,7 @@ Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_
 
 LRU ranks cached content by recency. When each prompt repeats the previous request verbatim, with reasoning kept and history not rewritten, that is the right order: the next request extends the newest content.
 
-When later prompts drop reasoning, the newest content is the output past the next request's common prefix, and it can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
+When later prompts drop reasoning, LRU can evict needed content before unreachable content under memory pressure. The newest content is the output past the next request's common prefix, and it can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
 
 On hybrid models, the oldest content can also be what the next request needs. A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. For example, a tool loop of three requests caches these Mamba states, from first to last:
 
@@ -70,8 +70,6 @@ Mamba states:   P1  O1         P2  O2         P3  O3
 ```
 
 `P` is a request's prompt state, `O` its output state. The next tool loop, which starts with the next user message, needs `P1`. No later request in this loop touches it, so it is the oldest. If `P1` is gone when the next user message arrives, the next tool loop recomputes all of this one. Attention-only models do not lose the first prompt: every later request in the loop starts with its KV blocks and hits them, which keeps them recently used. They still keep the unreachable output though, and it pushes out other cached prefixes that could be hit.
-
-Under memory pressure, LRU can therefore evict needed content before unreachable content.
 
 Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has the same problem.
 
