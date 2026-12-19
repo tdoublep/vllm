@@ -41,7 +41,32 @@ request 2  sys user1 answer1 user2 │ …
            ═════════  common prefix: request 1's prompt
 ```
 
-For example, Qwen3, Qwen4 with `preserve_thinking: false` and Nemotron-3 drop reasoning at each new user message. Agent harnesses that strip, compact or replace their history drop it whatever the template does.
+Popular models differ, even within one family:
+
+| Model | Earlier reasoning, by default | Changed by |
+|---|---|---|
+| Qwen3-8B, Qwen3-30B-A3B-Thinking-2507, Qwen3.5-9B | dropped at each new user message | – |
+| Qwen4-35B-A3B | kept | `preserve_thinking: false`: dropped at each new user message |
+| DeepSeek-R1-0528 | always dropped | – |
+| DeepSeek-V3.2, `thinking: true` | dropped at each new user message | – |
+| DeepSeek-V4.1-Flash | kept if the request has tools; otherwise dropped at each new user message | `drop_thinking: false`: kept |
+| gpt-oss-120b | dropped at each new user message | – |
+| Kimi-K2.5 | dropped at each new user message | – |
+| Kimi-K3 | kept | – |
+| GLM-4.7-Flash | dropped at each new user message | `clear_thinking: false`: kept |
+| GLM-5.3-Flash | kept | `clear_thinking: true`: dropped at each new user message |
+| MiniMax-M2.5 | dropped at each new user message | – |
+| MiniMax-M3 | kept | – |
+| Nemotron-3-Super-120B-A12B | dropped at each new user message | `truncate_history_thinking: false`: kept |
+| Gemma-4-31B-it, `enable_thinking: true` | dropped at each new user message | – |
+| Magistral-Small-2509 | kept | – |
+| Seed-OSS-36B-Instruct | kept | – |
+| Olmo-3-7B-Think | always dropped | – |
+| Step-3.5-Flash | dropped at each new user message | – |
+
+Found by rendering a conversation with reasoning, a tool call, a tool result and a new user message through each model's vLLM renderer and reading the result.
+
+Clients can override the template: agent harnesses that strip, compact or replace their history drop reasoning whatever the template does.
 
 The KV cache manager knows neither fact, so eviction ignores where the common prefix ends. Under memory pressure this wastes cache in two ways:
 
@@ -73,7 +98,7 @@ The fields describe the conversation, not the cache, so they apply to every mode
 
 **2. Template default.** When the client sets neither field and prefix caching is on, the chat frontend fills them in:
 
-- `prior_reasoning`: render a probe conversation and two follow-ups, one after a tool result and one after a new user message, through the model's renderer. Check whether the earlier reasoning and answer reappear verbatim. The result is cached per chat template, `chat_template_kwargs` and `reasoning_effort`. The check uses the renderer, not Jinja, because some models (Qwen4) use a native encoder.
+- `prior_reasoning`: render a probe conversation and two follow-ups, one after a tool result and one after a new user message, through the model's renderer. Check whether the earlier reasoning and answer reappear verbatim. The result is cached per chat template, `chat_template_kwargs`, `reasoning_effort` and whether the request has tools. The check uses the renderer, not Jinja, because some models (Qwen4) use a native encoder.
 - `tool_call_end_token_ids`: the tool parser's end marker, from a new `Parser.tool_call_end_token`.
 
 **3. Engine rule.** At a normal finish (stopped, length-capped, repetition), the KV cache manager:
@@ -145,7 +170,7 @@ _To fill in._
 
 1. **Placement.** Neither field is a sampling parameter. Should they live in `SamplingParams` or in a separate per-request cache hint?
 2. **Level.** `prior_reasoning` states a fact, and the engine chooses the policy. Should clients state the expected cache hit length directly instead?
-3. **Template default.** Probing is cheap and cached, but heuristic. Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `dropped_at_user` costs recompute; a wrong `kept` costs no more than no label, because the two behave the same.
+3. **Template default.** Probing is cheap and cached, but heuristic. On the models above, the probe in #75697 is wrong or fails in 5 of 42 settings, each for a fixable reason (a non-standard end-of-reasoning marker, a template that reorders tool-call content, the gpt-oss Harmony renderer, a template that crashes on tool-call history). Alternatives: a per-model declaration (for example in the reasoning parser), or client-set fields only. Errors are asymmetric: a wrong `dropped_at_user` costs recompute; a wrong `kept` costs no more than no label, because the two behave the same.
 4. **Learning.** Should the server infer the label from observed hits when nothing else provides it?
 5. **Rust frontend.** Who should own PR 4?
 6. **Order of modes.** Snapshot mode first, block-based lookup first, or both in parallel?
