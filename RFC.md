@@ -44,7 +44,7 @@ request 3  sys user1 call1 result1 answer2 user2 │ …
            ═════════  common prefix: request 1's prompt
 ```
 
-#### How popular models treat earlier reasoning
+#### Earlier reasoning in popular chat templates
 
 Popular models differ, even within one family:
 
