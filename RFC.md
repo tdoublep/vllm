@@ -9,6 +9,8 @@ A follow-up request can hit the prefix cache only within its **longest common pr
 
 A **tool loop** is the run of requests that answers one user message: zero or more tool calls, then a final answer.
 
+Together, the two facts give four cases. The table shows where the common prefix with the next request ends in each:
+
 | Chat template (or client) | Output ends in | Common prefix with the next request ends at |
 |---|---|---|
 | keeps reasoning | anything | end of the output |
@@ -16,7 +18,7 @@ A **tool loop** is the run of requests that answers one user message: zero or mo
 | drops reasoning at each new user message | final answer | end of the prompt of the tool loop's **first** request |
 | always drops reasoning | anything | end of the request's own prompt |
 
-`│` marks the end of each prompt; the model's output follows it. `think` is reasoning, `call` a tool call, `result` a tool result.
+The diagrams below show the same cases as token sequences of consecutive requests. `│` marks the end of each prompt; the model's output follows it. `think` is reasoning, `call` a tool call, `result` a tool result.
 
 **Template keeps reasoning**
 ```
