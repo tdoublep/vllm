@@ -56,20 +56,22 @@ Template settings flip the default for Qwen4 (`preserve_thinking`), GLM (`clear_
 
 #### The problem with LRU eviction
 
-LRU ranks cached content by recency. When later prompts keep reasoning, that is the right order: the next request extends the newest content. When they drop reasoning, recency gets the order wrong, and under memory pressure LRU can evict content the next request needs. The KV cache manager cannot tell the two apart, because it knows neither what later prompts do with reasoning nor how an output ended. When reasoning is dropped, recency goes wrong in two ways:
+LRU ranks cached content by recency. When later prompts keep reasoning, that is the right order: the next request extends the newest content.
 
-1. **Unreachable output is the newest content (all models).** When the next prompt drops a finished request's reasoning, everything the request cached past their common prefix can never be hit. On an attention-only model (no Mamba layers), that is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states. The request frees all its blocks when it finishes, so this content is the newest in the cache, and LRU evicts other sessions' cached prefixes before it.
-2. **The resume point is the oldest content (hybrid models).** A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. When reasoning is dropped at each new user message, the next question after a final answer resumes from the tool loop's first prompt state. That is the loop's oldest state, so LRU evicts it first. If it is gone when the next question arrives, that question recomputes the whole tool loop. Attention-only models do not have this problem. There the next question needs only the KV blocks of the tool loop's first prompt. Every later request in the loop starts with those blocks, hits them, and so keeps them recently used. On a hybrid model, those requests resume from a later Mamba state and never touch the first prompt state.
+When later prompts drop reasoning, LRU ranks the cache backwards. The newest content, the output past the next request's common prefix, can never be hit. On hybrid models, the content the next question does need, the Mamba state at the end of the tool loop's first prompt, is the oldest, because no later request in the loop touches it. Under memory pressure, LRU therefore evicts needed content first and unreachable content last.
 
-   For example, a tool loop of three requests caches these Mamba states, from first to last:
+The unreachable content is large. On an attention-only model (no Mamba layers), it is typically the output's KV, often thousands of tokens per turn. On a hybrid model (attention + Mamba), it is the output's attention KV and Mamba states.
 
-   ```
-   tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
-   Mamba states:   P1  O1         P2  O2         P3  O3
-                   ▲
-                   the next question resumes here; it is the oldest, so LRU evicts it first
-   ```
-   `P` is a request's prompt state, `O` its output state.
+A hybrid model can resume only where a Mamba state is cached. With the default `prefix_cache_retention_interval=0`, a request caches at most two per Mamba group: the **prompt state**, at the prompt's last block boundary, and the **output state**, at the output's last block boundary. For example, a tool loop of three requests caches these Mamba states, from first to last:
+
+```
+tool loop:      request 1 ──── request 2 ──── request 3 (final answer)
+Mamba states:   P1  O1         P2  O2         P3  O3
+                ▲
+                the next question resumes here; it is the oldest, so LRU evicts it first
+```
+
+`P` is a request's prompt state, `O` its output state. If `P1` is gone when the next question arrives, that question recomputes the whole tool loop. Attention-only models avoid this: every later request in the loop starts with the KV blocks of the first prompt and hits them, which keeps them recently used.
 
 Snapshot prefix caching ([#74749](https://github.com/vllm-project/vllm/pull/74749), [RFC #74727](https://github.com/vllm-project/vllm/issues/74727)), which #74749 proposes as the default on supported layouts, also evicts by recency and has the same problem.
 
