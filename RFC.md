@@ -121,7 +121,8 @@ _To fill in._
 - **Skip caching unreachable output.** Rejected: deprioritizing never loses a hit and still serves retries.
 - **Refresh the tool loop's first prompt state without a label.** It helps when reasoning is dropped at user messages. It costs recompute when reasoning is kept, because nothing resumes there.
 - **Cost guard:** keep the tool loop's first prompt state only if the next-older cached state is far enough back. No gain in simulation.
-- **Related work:** [#73684](https://github.com/vllm-project/vllm/pull/73684) refreshes every finished request's prompt state, with or without a label. It changes the behaviour for unlabelled requests, which this RFC leaves as is, so it is a separate proposal. #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
+- **Related work:** [#73684](https://github.com/vllm-project/vllm/pull/73684) refreshes every finished request's prompt state, with or without a label. It changes the behaviour for unlabelled requests, which this RFC leaves as is, so it is a separate proposal.
+- **Other related work:** #66881, #67562, #68966, #72435, #72485 and #70939 change which Mamba states are kept or their eviction order. None uses the reuse point.
 
 **Open design points**
 
