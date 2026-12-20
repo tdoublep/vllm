@@ -628,13 +628,11 @@ class SimpleCPUOffloadScheduler:
 
         cpu_pool = self.cpu_block_pool
         num_cpu_free = cpu_pool.get_num_free_blocks()
+        if not num_cpu_free:
+            return [], [], [], None
 
         gpu_ids: list[int] = []
-
-        for covered, node in enumerate(gpu_pool.iter_idle_blocks()):
-            if covered >= self._target_free or len(gpu_ids) >= num_cpu_free:
-                break
-
+        for node in islice(gpu_pool.iter_idle_blocks(), self._target_free):
             bhash = node.block_hash
 
             if (
@@ -643,6 +641,8 @@ class SimpleCPUOffloadScheduler:
                 and cpu_pool.cached_block_hash_to_block.get_one_block(bhash) is None
             ):
                 gpu_ids.append(node.block_id)
+                if len(gpu_ids) == num_cpu_free:
+                    break
 
         # Batch-allocate CPU blocks.
         if gpu_ids:
