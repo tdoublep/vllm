@@ -97,10 +97,9 @@ def _decode_lazy_block_hash(
 class _StoreEvent:
     plan_groups: tuple[Sequence[BlockTransferPlan], ...]
     result: StoreEventResult = field(default_factory=StoreEventResult)
-    # Free-queue blocks pinned by a lazy scan.
+    # Blocks pinned by a lazy scan.
     lazy_block_ids: tuple[int, ...] = ()
-    # Those the scan found in its window, in free-queue order. The others are
-    # prefix blocks pulled in from elsewhere in the queue.
+    # Blocks in scan order, excluding prefix blocks outside the window.
     lazy_window_block_ids: tuple[int, ...] = ()
 
     def iter_plans(self):
@@ -1051,7 +1050,7 @@ class UMBPStoreConnectorScheduler:
             seen_keys.add(key)
             candidates.append((block, key, group_id, block_hash))
 
-        for covered, block in enumerate(pool.free_block_queue.iter_blocks_after(None)):
+        for covered, block in enumerate(pool.iter_idle_blocks()):
             if covered >= self._lazy_target_blocks:
                 break
             if block.is_null or block.block_hash is None:
@@ -1089,7 +1088,7 @@ class UMBPStoreConnectorScheduler:
                 and expected_tail_hash not in aliases.get(block.block_id, ())
             ):
                 # Block IDs are recycled. Do not expand a prefix chain whose
-                # tail identity no longer matches the free-queue block.
+                # tail identity no longer matches the idle block.
                 del self._lazy_prefix_chains_by_block[block.block_id]
                 continue
             start = expanded_chains.get(id(chain), 0)
