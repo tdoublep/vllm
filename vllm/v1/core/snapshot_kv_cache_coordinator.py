@@ -414,6 +414,7 @@ class SnapshotKVCacheCoordinator(MultiGroupKVCacheCoordinator):
             completed_turn_hashes=request.block_hashes if completed_turn else None,
             shared_prefix_boundary=request.shared_prefix_boundary,
             turn=self._finished_turn(request),
+            preempted=request.status == RequestStatus.PREEMPTED,
         )
         self.block_pool.release_cache_held(released)
 

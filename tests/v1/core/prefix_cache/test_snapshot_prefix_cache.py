@@ -1355,11 +1355,12 @@ def test_non_continuing_request_starts_a_new_loop():
     assert list(_cache(scheduler).eviction.lru)[-2:] == [p2, o2]
 
 
-@pytest.mark.parametrize("end", ["finish", "abort", "preempt"])
+@pytest.mark.parametrize("end", ["finish", "abort", "preempt", "preempt-resume"])
 def test_second_pin_holds_the_loops_first_prompt(end: str):
     """While a loop request runs, the loop's first prompt snapshot is pinned:
     pressure evicts unpinned snapshots instead. Only continuing requests take
-    the pin, and every way out of the scheduler releases it."""
+    the pin, every way out of the scheduler releases it, and a preempted
+    request takes it again when readmitted."""
     scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
     cache = _cache(scheduler)
     pool = scheduler.kv_cache_manager.block_pool
@@ -1384,13 +1385,16 @@ def test_second_pin_holds_the_loops_first_prompt(end: str):
     assert not b.alive and p1.state is not None
     pool.free_blocks(held)
     check_cache(cache)
-    if end == "finish":
+    if end.startswith("preempt"):
+        scheduler.running.remove(second)
+        scheduler._preempt_request(second, 0.0)
+        assert second.request_id not in cache.reqs and p1.pins == 0
+    if end == "preempt-resume":
+        _step(scheduler)
+        assert cache.reqs[second.request_id].loop_pin is p1
+    if end in ("finish", "preempt-resume"):
         _run(scheduler)
     else:
-        if end == "preempt":
-            scheduler.running.remove(second)
-            scheduler._preempt_request(second, 0.0)
-            assert second.request_id not in cache.reqs and p1.pins == 0
         scheduler.finish_requests(second.request_id, RequestStatus.FINISHED_ABORTED)
     check_cache(cache, quiescent=True)
     assert p1.pins == 0

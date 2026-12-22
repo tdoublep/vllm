@@ -115,7 +115,7 @@ def check_cache(cache: SnapshotCache, quiescent: bool = False) -> None:
     for node in cache.nodes.values():
         assert node.pins == pins[node]
     if quiescent:
-        assert not cache.reqs
+        assert not cache.reqs and not cache._preempted_loops
         for block in blocks:
             if block.block_hash is not None and block.cache_ref_cnt and cache.sub_block:
                 keep = cache.kept_keys(block)

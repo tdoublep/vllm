@@ -115,6 +115,9 @@ class SnapshotCache:
         self._trims: dict[int, KVCacheBlock] = {}
         # Tool loops, keyed by each finished request's newest snapshot.
         self._loops: dict[BlockHash, _LoopEntry] = {}
+        # Second pins of preempted requests, taken again on readmission. A
+        # waiting request holds no pin.
+        self._preempted_loops: dict[str, BlockHash] = {}
 
     def kept_keys(
         self, block: KVCacheBlock, *, rekey: bool = False
@@ -224,13 +227,17 @@ class SnapshotCache:
         `loop_continuation`) also pins the loop's first prompt snapshot."""
         if request_id in self.reqs:
             return
-        rs = self.reqs[request_id] = _ReqState(num_local_tokens)
+        rs = self._new_request(request_id, num_local_tokens)
         if hit is None:
             return
         node = hit.snapshot
         if node is None or not node.alive:
             return
-        if continues_loop and (entry := self._loops.get(node.key)) is not None:
+        if (
+            continues_loop
+            and rs.loop_pin is None
+            and (entry := self._loops.get(node.key)) is not None
+        ):
             first = self.nodes.get(entry.first_prompt)
             if first is not None and self._resumable(first):
                 rs.loop_pin = first
@@ -241,6 +248,16 @@ class SnapshotCache:
                 node = node.parent
         if node is not None and node.alive:
             self._move_pin(rs, node)
+
+    def _new_request(self, request_id: str, num_hit: int = 0) -> _ReqState:
+        """A preempted tool-loop request takes its second pin again."""
+        rs = self.reqs[request_id] = _ReqState(num_hit)
+        key = self._preempted_loops.pop(request_id, None)
+        first = self.nodes.get(key) if key is not None else None
+        if first is not None and self._resumable(first):
+            rs.loop_pin = first
+            self._pin(first)
+        return rs
 
     def _resumable(self, node: Snapshot) -> bool:
         return node.alive and (not self.hybrid or node.state is not None)
@@ -294,7 +311,7 @@ class SnapshotCache:
         tail does not advance the pin."""
         request_state = self.reqs.get(request_id)
         if request_state is None:
-            request_state = self.reqs[request_id] = _ReqState()
+            request_state = self._new_request(request_id)
         parent = request_state.current_snapshot
         if not request_state.committing or (parent is not None and not parent.alive):
             request_state.committing = False
@@ -391,15 +408,18 @@ class SnapshotCache:
         completed_turn_hashes: Sequence[BlockHash] | None = None,
         shared_prefix_boundary: int = 0,
         turn: FinishedTurn | None = None,
+        preempted: bool = False,
     ) -> Released:
         """Drop the request pins. Only completed turns affect retention.
 
         `turn` (normal finishes only) predicts where the next request resumes;
         the request's snapshots past that point are evicted first. The second
         pin is released last, which makes the loop's first prompt snapshot the
-        newest LRU entry."""
+        newest LRU entry. A `preempted` request takes it again when readmitted."""
         rs = self.reqs.pop(request_id, None)
         if rs is None:
+            # Finished while waiting, e.g. aborted after a preemption.
+            self._preempted_loops.pop(request_id, None)
             return []
         tip = rs.current_snapshot
         if not self.hybrid and tip is not None and tip.alive:
@@ -421,6 +441,8 @@ class SnapshotCache:
             if not self.hybrid and loop.alive:
                 # Only leaves are candidates; the rest keep their order by use.
                 self.eviction.refresh_chain(loop)
+            if preempted:
+                self._preempted_loops[request_id] = loop.key
             self._unpin(loop)
         return self._take_released()
 
@@ -721,4 +743,5 @@ class SnapshotCache:
         self.eviction.clear()
         self.reqs.clear()
         self._loops.clear()
+        self._preempted_loops.clear()
         self._covered.clear()
