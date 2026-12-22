@@ -1088,7 +1088,7 @@ class RSWAManager(FullAttentionManager):
 
 
 class SlidingWindowManager(SingleTypeKVCacheManager):
-    snapshot_storage = "window"
+    snapshot_storage: ClassVar[SnapshotStorage | None] = "window"
 
     @dataclass(frozen=True, slots=True)
     class Params(SingleTypeKVCacheManager.Params):
