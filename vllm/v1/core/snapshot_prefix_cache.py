@@ -13,6 +13,8 @@ its subtree.
 
 import itertools
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
 
 from vllm.utils.math_utils import round_down
 from vllm.v1.core.block_pool import Released
@@ -29,14 +31,60 @@ from vllm.v1.core.prefix_cache_eviction import SnapshotLRU
 from vllm.v1.core.snapshot import CachePartialBlock, Snapshot, SnapshotLayout
 
 
+@dataclass(slots=True, frozen=True)
+class Continuation:
+    """A later request continues a finished one if its prompt starts with the
+    first `num_tokens` tokens of the finished request. Block hashes are
+    chained, so an equal hash of the last full hash block means an equal
+    prefix; `tail_hash` is the Python hash of the tokens past it."""
+
+    num_tokens: int
+    num_hashed_blocks: int
+    last_block_hash: BlockHash | None
+    tail_hash: int
+
+
+@dataclass(slots=True, frozen=True)
+class FinishedTurn:
+    """What a normally finished request tells the cache about its follow-up,
+    from `SamplingParams.reasoning_reuse` (`None` and `always` need nothing)."""
+
+    reasoning_reuse: Literal["within_tool_loop", "never"]
+    # The output ends in a tool call (unknown counts as one).
+    tool_call: bool
+    num_prompt_tokens: int
+    # Set for a tool call in a tool loop: how to recognise the next request.
+    continuation: Continuation | None = None
+
+
+@dataclass(slots=True)
+class _LoopEntry:
+    """A finished tool-loop request, keyed by its newest snapshot."""
+
+    first_prompt: BlockHash  # The loop's first prompt snapshot.
+    continuation: Continuation
+
+
 class _ReqState:
-    __slots__ = ("current_snapshot", "cut", "committing", "num_hit")
+    __slots__ = (
+        "current_snapshot",
+        "cut",
+        "committing",
+        "num_hit",
+        "loop_pin",
+        "kv_tails",
+    )
 
     def __init__(self, num_hit: int = 0) -> None:
         self.current_snapshot: Snapshot | None = None
         self.cut: Snapshot | None = None  # Unpinned remainder of a shortened hit.
         self.committing = True  # False once the chain can no longer grow.
         self.num_hit = num_hit
+        # Second pin: the first prompt snapshot of the tool loop this request
+        # continues, held from admission to finish and released last.
+        self.loop_pin: Snapshot | None = None
+        # KV-only snapshots this request added past its newest snapshot.
+        self.kv_tails: list[Snapshot] = []
 
 
 class SnapshotCache:
@@ -65,6 +113,8 @@ class SnapshotCache:
         self._released: Released = []
         # A shared block can lose several partial keys in one eviction.
         self._trims: dict[int, KVCacheBlock] = {}
+        # Tool loops, keyed by each finished request's newest snapshot.
+        self._loops: dict[BlockHash, _LoopEntry] = {}
 
     def kept_keys(
         self, block: KVCacheBlock, *, rekey: bool = False
@@ -154,10 +204,24 @@ class SnapshotCache:
                 position = round_down(layout.prefix_bound(hashes, position), step)
         return None
 
+    def loop_continuation(self, hit: SnapshotHit | None) -> Continuation | None:
+        """The continuation record of the tool-loop request whose newest
+        snapshot is this hit, if any."""
+        node = hit.snapshot if hit is not None else None
+        entry = self._loops.get(node.key) if node is not None else None
+        return entry.continuation if entry is not None else None
+
     def acquire(
-        self, request_id: str, hit: SnapshotHit | None, num_local_tokens: int
+        self,
+        request_id: str,
+        hit: SnapshotHit | None,
+        num_local_tokens: int,
+        *,
+        continues_loop: bool = False,
     ) -> None:
-        """Only the hit accepted by the scheduler gets a pin."""
+        """Only the hit accepted by the scheduler gets a pin. A request that
+        continues a tool loop (checked by the caller against
+        `loop_continuation`) also pins the loop's first prompt snapshot."""
         if request_id in self.reqs:
             return
         rs = self.reqs[request_id] = _ReqState(num_local_tokens)
@@ -166,6 +230,11 @@ class SnapshotCache:
         node = hit.snapshot
         if node is None or not node.alive:
             return
+        if continues_loop and (entry := self._loops.get(node.key)) is not None:
+            first = self.nodes.get(entry.first_prompt)
+            if first is not None and self._resumable(first):
+                rs.loop_pin = first
+                self._pin(first)
         if node.position > num_local_tokens:
             rs.cut = node
             while node is not None and node.position > num_local_tokens:
@@ -173,24 +242,33 @@ class SnapshotCache:
         if node is not None and node.alive:
             self._move_pin(rs, node)
 
+    def _resumable(self, node: Snapshot) -> bool:
+        return node.alive and (not self.hybrid or node.state is not None)
+
+    def _pin(self, node: Snapshot) -> None:
+        node.pins += 1
+        self.eviction.discard(node)
+
+    def _unpin(self, node: Snapshot) -> None:
+        """Only unpinned tips rejoin the LRU, at its newest end."""
+        node.pins -= 1
+        if not node.alive or node.pins:
+            return
+        if self.hybrid and node.state is None and not node.children:
+            self._remove(node)
+        elif node.state is not None or not node.children:
+            self.eviction.add(node)
+
     def _move_pin(self, rs: _ReqState, node: Snapshot | None) -> None:
-        """Move the request's single pin. Only unpinned tips rejoin the LRU."""
+        """Move the request's main pin."""
         old = rs.current_snapshot
         if old is node:
             return
         if node is not None:
-            node.pins += 1
-            self.eviction.discard(node)
+            self._pin(node)
         rs.current_snapshot = node
-        if old is None:
-            return
-        old.pins -= 1
-        if not old.alive or old.pins:
-            return
-        if self.hybrid and old.state is None and not old.children:
-            self._remove(old)
-        elif old.state is not None or not old.children:
-            self.eviction.add(old)
+        if old is not None:
+            self._unpin(old)
 
     def committed_length(self, request_id: str, *, resumable_only: bool = False) -> int:
         """A lost checkpoint still marks progress, but cannot count as a hit."""
@@ -246,6 +324,7 @@ class SnapshotCache:
             self._insert_snapshot(node)
             if kv_only:
                 self.eviction.add(node)
+                request_state.kv_tails.append(node)
         elif kv_only:
             return []
         elif state_blocks is not None and node.state is None:
@@ -311,8 +390,14 @@ class SnapshotCache:
         *,
         completed_turn_hashes: Sequence[BlockHash] | None = None,
         shared_prefix_boundary: int = 0,
+        turn: FinishedTurn | None = None,
     ) -> Released:
-        """Drop the request pin. Only completed turns affect retention."""
+        """Drop the request pins. Only completed turns affect retention.
+
+        `turn` (normal finishes only) predicts where the next request resumes;
+        the request's snapshots past that point are evicted first. The second
+        pin is released last, which makes the loop's first prompt snapshot the
+        newest LRU entry."""
         rs = self.reqs.pop(request_id, None)
         if rs is None:
             return []
@@ -320,6 +405,8 @@ class SnapshotCache:
         if not self.hybrid and tip is not None and tip.alive:
             self.eviction.refresh_chain(tip)
         self._move_pin(rs, None)
+        if turn is not None and tip is not None and tip.alive:
+            self._apply_reasoning_reuse(rs, tip, turn, shared_prefix_boundary)
         if completed_turn_hashes is not None:
             hashes = completed_turn_hashes
             hit = self.layout.key(hashes, rs.num_hit) if rs.num_hit else None
@@ -330,7 +417,72 @@ class SnapshotCache:
             self.eviction.finish_turn(
                 tip, hit, junction, self.nodes, self.pool.num_gpu_blocks
             )
+        if (loop := rs.loop_pin) is not None:
+            if not self.hybrid and loop.alive:
+                # Only leaves are candidates; the rest keep their order by use.
+                self.eviction.refresh_chain(loop)
+            self._unpin(loop)
         return self._take_released()
+
+    def _apply_reasoning_reuse(
+        self,
+        rs: _ReqState,
+        tip: Snapshot,
+        turn: FinishedTurn,
+        shared_prefix_boundary: int,
+    ) -> None:
+        """Deprioritize what the next request will not resume from."""
+        own: Snapshot | None = tip
+        while own is not None and (
+            own.position > turn.num_prompt_tokens or not self._resumable(own)
+        ):
+            own = own.parent
+        if turn.reasoning_reuse == "never":
+            # The next prompt drops this output: it resumes from `own`.
+            self._deprioritize_past(rs, tip, own, shared_prefix_boundary)
+            return
+        loop = rs.loop_pin
+        first = loop if loop is not None and self._resumable(loop) else own
+        if not turn.tool_call:
+            # The next user message drops the loop: it resumes from `first`.
+            self._deprioritize_past(rs, tip, first, shared_prefix_boundary)
+            return
+        # The tool result continues this output, so it resumes from `tip`, and
+        # the next user message from `first`. Nobody needs `own` unless this
+        # request did not create it.
+        if (
+            own is not None
+            and own is not first
+            and own is not tip
+            and own.position > max(rs.num_hit, shared_prefix_boundary)
+        ):
+            self.eviction.deprioritize(own)
+        if first is not None and turn.continuation is not None:
+            self._loops[tip.key] = _LoopEntry(first.key, turn.continuation)
+            if len(self._loops) > self.pool.num_gpu_blocks:
+                self._loops = {
+                    k: v
+                    for k, v in self._loops.items()
+                    if k in self.nodes and v.first_prompt in self.nodes
+                }
+
+    def _deprioritize_past(
+        self,
+        rs: _ReqState,
+        tip: Snapshot,
+        resume: Snapshot | None,
+        shared_prefix_boundary: int,
+    ) -> None:
+        """Deprioritize the request's snapshots past `resume` and past the
+        prefix it shares with other requests."""
+        stop = max(resume.position if resume is not None else 0, shared_prefix_boundary)
+        for tail in rs.kv_tails:
+            if tail.alive and tail.position > stop:
+                self.eviction.deprioritize(tail)
+        node: Snapshot | None = tip
+        while node is not None and node.position > stop:
+            self.eviction.deprioritize(node)
+            node = node.parent
 
     def _eviction_candidates(self) -> Iterator[tuple[Snapshot, Iterable[KVCacheBlock]]]:
         """A branch can lose its state, but its children still need its KV."""
@@ -568,4 +720,5 @@ class SnapshotCache:
         self.first_window_start = 0
         self.eviction.clear()
         self.reqs.clear()
+        self._loops.clear()
         self._covered.clear()

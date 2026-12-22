@@ -5,7 +5,7 @@
 from bisect import bisect_left
 from collections.abc import Sequence
 from functools import partial
-from typing import cast
+from typing import Final, cast
 
 from vllm.utils.math_utils import round_down
 from vllm.v1.core.kv_cache_blocks import SnapshotHit
@@ -13,9 +13,39 @@ from vllm.v1.core.kv_cache_coordinator import MultiGroupKVCacheCoordinator
 from vllm.v1.core.kv_cache_utils import BlockHash, KVCacheBlock
 from vllm.v1.core.single_type_kv_cache_manager import SnapshotStorage
 from vllm.v1.core.snapshot import SnapshotLayout
-from vllm.v1.core.snapshot_prefix_cache import SnapshotCache
+from vllm.v1.core.snapshot_prefix_cache import (
+    Continuation,
+    FinishedTurn,
+    SnapshotCache,
+)
 from vllm.v1.kv_cache_interface import KVCacheGroup, PrefixLookupGroup
 from vllm.v1.request import Request, RequestStatus
+
+_FINISHED_NORMALLY: Final = frozenset(
+    (
+        RequestStatus.FINISHED_STOPPED,
+        RequestStatus.FINISHED_LENGTH_CAPPED,
+        RequestStatus.FINISHED_REPETITION,
+    )
+)
+# How many trailing output tokens are checked for a tool-call end token.
+_TOOL_CALL_END_WINDOW: Final = 8
+
+
+def _ends_in_tool_call(request: Request) -> bool:
+    """Whether the output ends in a tool call, from
+    `SamplingParams.tool_call_end_token_ids`. Unknown (`None`) counts as a
+    tool call; an empty list means the request could not call tools."""
+    params = request.sampling_params
+    end_ids = params.tool_call_end_token_ids if params is not None else None
+    if end_ids is None:
+        return True
+    return any(t in end_ids for t in request.output_token_ids[-_TOOL_CALL_END_WINDOW:])
+
+
+def _reasoning_reuse(request: Request) -> str | None:
+    params = request.sampling_params
+    return params.reasoning_reuse if params is not None else None
 
 
 def snapshot_storage(group: KVCacheGroup) -> SnapshotStorage | None:
@@ -117,9 +147,62 @@ class SnapshotKVCacheCoordinator(MultiGroupKVCacheCoordinator):
         )
 
     def acquire(
-        self, request_id: str, hit: SnapshotHit | None, num_local_tokens: int
+        self, request: Request, hit: SnapshotHit | None, num_local_tokens: int
     ) -> None:
-        self.snapshot_cache.acquire(request_id, hit, num_local_tokens)
+        cache = self.snapshot_cache
+        continues_loop = False
+        if _reasoning_reuse(request) == "within_tool_loop":
+            record = cache.loop_continuation(hit)
+            continues_loop = record is not None and self._continues(request, record)
+        cache.acquire(
+            request.request_id, hit, num_local_tokens, continues_loop=continues_loop
+        )
+
+    def _continues(self, request: Request, record: Continuation) -> bool:
+        """Whether the prompt starts with the recorded prompt and output."""
+        prompt = request.prompt_token_ids
+        if prompt is None or request.num_prompt_tokens < record.num_tokens:
+            return False
+        k = record.num_hashed_blocks
+        if k and (
+            len(request.block_hashes) < k
+            or request.block_hashes[k - 1] != record.last_block_hash
+        ):
+            return False
+        start = k * self.block_pool.hash_block_size
+        return hash(tuple(prompt[start : record.num_tokens])) == record.tail_hash
+
+    def _finished_turn(self, request: Request) -> FinishedTurn | None:
+        """The label rule applies only at a normal finish: a preempted request
+        resumes itself, and an aborted one has no follow-up to predict."""
+        reuse = _reasoning_reuse(request)
+        if (
+            reuse not in ("within_tool_loop", "never")
+            or request.status not in _FINISHED_NORMALLY
+        ):
+            return None
+        if reuse == "never":
+            return FinishedTurn("never", False, request.num_prompt_tokens)
+        tool_call = _ends_in_tool_call(request)
+        continuation = None
+        if tool_call and request.prompt_embeds is None:
+            # A stop token may be rendered differently when the output is
+            # replayed (e.g. an end-of-message token instead of end-of-turn).
+            num_tokens = request.num_tokens
+            if request.status == RequestStatus.FINISHED_STOPPED:
+                num_tokens -= 1
+            hbs = self.block_pool.hash_block_size
+            k = min(len(request.block_hashes), num_tokens // hbs)
+            tail = request.all_token_ids[k * hbs : num_tokens]
+            continuation = Continuation(
+                num_tokens,
+                k,
+                request.block_hashes[k - 1] if k else None,
+                hash(tuple(tail)),
+            )
+        return FinishedTurn(
+            "within_tool_loop", tool_call, request.num_prompt_tokens, continuation
+        )
 
     def estimate_cached_tokens(self, request_id: str) -> int:
         # A detached checkpoint need not be in the request's block table.
@@ -330,6 +413,7 @@ class SnapshotKVCacheCoordinator(MultiGroupKVCacheCoordinator):
             request.request_id,
             completed_turn_hashes=request.block_hashes if completed_turn else None,
             shared_prefix_boundary=request.shared_prefix_boundary,
+            turn=self._finished_turn(request),
         )
         self.block_pool.release_cache_held(released)
 

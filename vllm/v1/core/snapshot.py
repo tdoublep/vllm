@@ -34,6 +34,7 @@ class Snapshot:
         "pins",
         "alive",
         "last_use",
+        "deprioritized",
     )
 
     def __init__(
@@ -60,6 +61,8 @@ class Snapshot:
         self.alive = True
         # Clock value of the last release through it or unpin.
         self.last_use = 0
+        # Evicted before the LRU once it is a candidate (no request needs it).
+        self.deprioritized = False
         gc_untrack(self)
 
     @classmethod

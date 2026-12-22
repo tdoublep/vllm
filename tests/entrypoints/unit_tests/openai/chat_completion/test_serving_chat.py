@@ -16,7 +16,7 @@ from tests.entrypoints.unit_tests.openai.utils import (
     verify_chat_response,
     verify_harmony_messages,
 )
-from vllm.config import MultiModalConfig
+from vllm.config import CacheConfig, MultiModalConfig
 from vllm.config.kv_transfer import KVTransferConfig
 from vllm.entrypoints.generate.base.protocol import (
     DeltaMessage,
@@ -130,6 +130,19 @@ class MockVllmConfig:
     model_config: MockModelConfig
     parallel_config: MockParallelConfig
     kv_transfer_config: object | None = None
+    cache_config: CacheConfig = field(
+        default_factory=lambda: CacheConfig(enable_prefix_caching=False)
+    )
+
+
+def _mock_async_llm(model_config: MockModelConfig) -> MagicMock:
+    """An engine client without prefix caching, so the chat template is not
+    probed for `reasoning_reuse`."""
+    engine = MagicMock(spec=AsyncLLM)
+    engine.errored = False
+    engine.model_config = model_config
+    engine.vllm_config = MockVllmConfig(model_config, MockParallelConfig())
+    return engine
 
 
 def _build_renderer(model_config: MockModelConfig):
@@ -157,9 +170,7 @@ def _build_online_renderer(
 
 
 def _build_mock_engine() -> MagicMock:
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
     return mock_engine
@@ -1027,6 +1038,9 @@ class MockEngine:
     input_processor: MagicMock = field(default_factory=MagicMock)
     renderer: MagicMock = field(default_factory=MagicMock)
     errored: bool = False
+    vllm_config: MockVllmConfig = field(
+        default_factory=lambda: MockVllmConfig(MockModelConfig(), MockParallelConfig())
+    )
 
     def check_admission(self, n: int = 1, request_id: str | None = None) -> None:
         pass
@@ -1148,9 +1162,7 @@ def test_completion_tokens_details():
 async def test_serving_chat_returns_correct_model_name(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1186,9 +1198,7 @@ async def test_admission_rejection_escapes_before_response_starts(stream):
     StreamingResponse is constructed the 200 has already been sent and the
     rejection would degrade into an in-band SSE error chunk.
     """
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
     mock_engine.check_admission.side_effect = QueueOverflowError()
@@ -1208,9 +1218,7 @@ async def test_admission_rejection_escapes_before_response_starts(stream):
 
 @pytest.mark.asyncio
 async def test_serving_chat_should_set_correct_max_tokens():
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1238,9 +1246,7 @@ async def test_serving_chat_should_set_correct_max_tokens():
     mock_model_config.diff_sampling_param = {"max_tokens": 10}
 
     # Reinitialize the engine with new settings
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = mock_model_config
+    mock_engine = _mock_async_llm(mock_model_config)
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1281,9 +1287,7 @@ async def test_serving_chat_should_set_correct_max_tokens():
     mock_model_config.diff_sampling_param = {"max_tokens": 10}
     mock_model_config.override_generation_config = {"max_new_tokens": 10}
 
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = mock_model_config
+    mock_engine = _mock_async_llm(mock_model_config)
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1322,9 +1326,7 @@ async def test_serving_chat_should_set_correct_max_tokens():
     mock_model_config.diff_sampling_param = {"max_tokens": 200}
 
     # Reinitialize the engine with new settings
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = mock_model_config
+    mock_engine = _mock_async_llm(mock_model_config)
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1367,9 +1369,7 @@ async def test_serving_chat_truncate_prompt_tokens_max_token_accounting():
     Regression: without the fix, get_max_tokens received the untruncated prompt
     length, causing the output budget to be underestimated.
     """
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1486,9 +1486,7 @@ async def test_serving_chat_mistral_token_ids_prompt_is_validated(
     A large requested output limit is capped to the remaining context. An
     omitted limit must still reserve one output token for automatic truncation.
     """
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig(skip_tokenizer_init=True)
+    mock_engine = _mock_async_llm(MockModelConfig(skip_tokenizer_init=True))
     mock_engine.input_processor = MagicMock()
 
     mock_tokenizer = MagicMock(spec=MistralTokenizer)
@@ -1533,9 +1531,7 @@ async def test_serving_chat_mistral_token_ids_prompt_too_long_is_rejected(
     """Regression test: MistralTokenizer token-id prompts must still enforce
     the max context length for the input itself (token_num >= max_model_len).
     """
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig(skip_tokenizer_init=True)
+    mock_engine = _mock_async_llm(MockModelConfig(skip_tokenizer_init=True))
     mock_engine.input_processor = MagicMock()
 
     mock_tokenizer = MagicMock(spec=MistralTokenizer)
@@ -1579,9 +1575,7 @@ async def test_serving_chat_could_load_correct_generation_config():
         "repetition_penalty": 1.05,
     }
 
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = mock_model_config
+    mock_engine = _mock_async_llm(mock_model_config)
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1626,9 +1620,7 @@ async def test_serving_chat_did_set_correct_cache_salt(
     mock_model_config = MockModelConfig()
     mock_model_config.hf_config.model_type = model_type
 
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = mock_model_config
+    mock_engine = _mock_async_llm(mock_model_config)
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1677,9 +1669,7 @@ async def test_serving_chat_did_set_correct_cache_salt(
 async def test_serving_chat_data_parallel_rank_extraction():
     """Test that data_parallel_rank is properly extracted from header and
     passed to engine."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -1867,9 +1857,7 @@ class TestServingChatWithHarmony:
 
     @pytest.fixture()
     def mock_engine(self) -> AsyncLLM:
-        mock_engine = MagicMock(spec=AsyncLLM)
-        mock_engine.errored = False
-        mock_engine.model_config = MockModelConfig()
+        mock_engine = _mock_async_llm(MockModelConfig())
         mock_engine.model_config.hf_config = MockHFConfig(model_type="gpt_oss")
         mock_engine.model_config.hf_text_config = MockHFConfig(model_type="gpt_oss")
         mock_engine.input_processor = MagicMock()
@@ -2508,9 +2496,7 @@ class TestServingChatWithHarmony:
 async def test_tool_choice_validation_without_parser():
     """Test that tool_choice='required' or named tool without tool_parser
     returns an appropriate error message."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -2588,9 +2574,7 @@ async def test_streaming_n_gt1_independent_tool_parsers(
     """n>1 streaming must use independent parser instances
     and token-id histories per choice.
     """
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 

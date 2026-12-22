@@ -41,23 +41,42 @@ def supersede_tip(
 
 
 class SnapshotLRU:
-    """Order unpinned snapshots. Only the cache edits the tree or releases blocks."""
+    """Order unpinned snapshots. Only the cache edits the tree or releases blocks.
+
+    Deprioritized snapshots (no later request is expected to resume there) are
+    considered in FIFO order before the LRU."""
 
     def __init__(self) -> None:
         self.lru: OrderedDict[Snapshot, None] = OrderedDict()
+        self.deprioritized: OrderedDict[Snapshot, None] = OrderedDict()
         self.clock = 0
 
     def clear(self) -> None:
         self.lru.clear()
+        self.deprioritized.clear()
         self.clock = 0
 
     def discard(self, node: Snapshot) -> None:
         self.lru.pop(node, None)
+        self.deprioritized.pop(node, None)
+        node.deprioritized = False
 
     def add(self, node: Snapshot) -> None:
         self.clock += 1
         node.last_use = self.clock
+        self.deprioritized.pop(node, None)
+        node.deprioritized = False
         self.lru[node] = None
+
+    def deprioritize(self, node: Snapshot) -> None:
+        """Evict `node` first once it is a candidate. A later pin undoes it."""
+        if node.pins:
+            return
+        node.deprioritized = True
+        # Only candidates are queued; others wait in `restore_order`.
+        if node in self.lru:
+            del self.lru[node]
+            self.deprioritized[node] = None
 
     def refresh_chain(self, tip: Snapshot) -> None:
         for node in tip.chain():
@@ -66,7 +85,12 @@ class SnapshotLRU:
 
     def restore_order(self, node: Snapshot) -> None:
         """Make `node` a candidate at its place by `last_use`."""
-        if node.pins or node in self.lru:
+        if node.pins or node in self.lru or node in self.deprioritized:
+            return
+        if node.deprioritized:
+            # Its child went first: continue down the same chain.
+            self.deprioritized[node] = None
+            self.deprioritized.move_to_end(node, last=False)
             return
         older = []
         for n in self.lru:
@@ -79,7 +103,7 @@ class SnapshotLRU:
             self.lru.move_to_end(n, last=False)
 
     def __iter__(self) -> Iterator[Snapshot]:
-        return iter(self.lru)
+        return itertools.chain(self.deprioritized, self.lru)
 
     def finish_turn(
         self,
@@ -93,24 +117,15 @@ class SnapshotLRU:
 
 
 class SupersededLRU(SnapshotLRU):
-    """Consider superseded checkpoints in FIFO order before ordinary LRU."""
+    """Also deprioritize superseded checkpoints."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.deprioritized: OrderedDict[Snapshot, None] = OrderedDict()
         self.tips: dict[BlockHash, BlockHash | None] = {}
-
-    def __iter__(self) -> Iterator[Snapshot]:
-        return itertools.chain(self.deprioritized, self.lru)
 
     def clear(self) -> None:
         super().clear()
-        self.deprioritized.clear()
         self.tips.clear()
-
-    def discard(self, node: Snapshot) -> None:
-        super().discard(node)
-        self.deprioritized.pop(node, None)
 
     def finish_turn(
         self,
@@ -132,8 +147,7 @@ class SupersededLRU(SnapshotLRU):
             and not node.pins
             and (node.state is not None or not node.children)
         ):
-            self.discard(node)
-            self.deprioritized[node] = None
+            self.deprioritize(node)
 
         if len(tips) > max_entries:
             self.tips = {

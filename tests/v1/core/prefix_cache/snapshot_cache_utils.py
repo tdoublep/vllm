@@ -105,10 +105,13 @@ def check_cache(cache: SnapshotCache, quiescent: bool = False) -> None:
     uses = [node.last_use for node in cache.eviction.lru]
     assert uses == sorted(uses), "LRU out of recency order"
     pins = Counter(
-        rs.current_snapshot
+        node
         for rs in cache.reqs.values()
-        if rs.current_snapshot is not None
+        for node in (rs.current_snapshot, rs.loop_pin)
+        if node is not None
     )
+    for node in cache.eviction.deprioritized:
+        assert node.deprioritized
     for node in cache.nodes.values():
         assert node.pins == pins[node]
     if quiescent:

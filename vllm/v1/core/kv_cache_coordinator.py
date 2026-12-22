@@ -544,7 +544,7 @@ class KVCacheCoordinator(ABC):
         return SnapshotHit(blocks, None, length, extra)
 
     def acquire(
-        self, request_id: str, hit: SnapshotHit | None, num_local_tokens: int
+        self, request: Request, hit: SnapshotHit | None, num_local_tokens: int
     ) -> None:
         """Pin logical dependencies before touching blocks. Block hits have none."""
         return

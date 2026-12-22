@@ -14,6 +14,7 @@ from tests.entrypoints.unit_tests.openai.chat_completion.test_serving_chat impor
     MockParallelConfig,
     MockVllmConfig,
     _build_renderer,
+    _mock_async_llm,
 )
 from tests.entrypoints.unit_tests.openai.chat_completion.test_serving_chat import (
     MODEL_NAME as MOCK_MODEL_NAME,
@@ -76,6 +77,7 @@ def serving() -> OpenAIServingChatBatch:
     config = MockVllmConfig(MockModelConfig(), MockParallelConfig())
     engine = MagicMock(spec=AsyncLLM)
     engine.model_config = config.model_config
+    engine.vllm_config = config
     engine.input_processor = None
     engine.renderer = HfRenderer(config, tokenizer=None)
     return OpenAIServingChatBatch(
@@ -155,9 +157,7 @@ async def test_batched_echo_prepends_matching_assistant_prefix(serving) -> None:
 @pytest.mark.skip_global_cleanup
 async def test_batched_harmony_response_format_uses_structural_tag() -> None:
     """Harmony must constrain only the final channel of every conversation."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.model_config = MockModelConfig()
-    mock_engine.errored = False
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.model_config.hf_config = MockHFConfig(model_type="gpt_oss")
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
@@ -201,9 +201,7 @@ async def test_batched_harmony_response_format_uses_structural_tag() -> None:
 @pytest.mark.skip_global_cleanup
 async def test_batched_chat_logs_outputs_when_enabled() -> None:
     """`--enable-log-outputs` logs each conversation under its sub-request id."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.model_config = MockModelConfig()
-    mock_engine.errored = False
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
     texts = ["Hello", "Goodbye"]
@@ -341,9 +339,7 @@ async def test_batched_reasoning_wiring_matches_single_chat() -> None:
     shared_renderer = _build_renderer(mock_model_config)
 
     def _build_serving(cls):
-        mock_engine = MagicMock(spec=AsyncLLM)
-        mock_engine.model_config = mock_model_config
-        mock_engine.errored = False
+        mock_engine = _mock_async_llm(mock_model_config)
         mock_engine.input_processor = MagicMock()
         mock_engine.renderer = shared_renderer
         mock_engine.generate.side_effect = lambda *args, **kwargs: _generator(0, "ok")

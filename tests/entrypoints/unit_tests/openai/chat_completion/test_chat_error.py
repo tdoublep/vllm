@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from vllm.config import CacheConfig
 from vllm.config.multimodal import MultiModalConfig
 from vllm.entrypoints.openai.chat_completion.protocol import (
     BatchChatCompletionRequest,
@@ -82,6 +83,19 @@ class MockParallelConfig:
 class MockVllmConfig:
     model_config: MockModelConfig
     parallel_config: MockParallelConfig
+    cache_config: CacheConfig = field(
+        default_factory=lambda: CacheConfig(enable_prefix_caching=False)
+    )
+
+
+def _mock_async_llm(model_config: MockModelConfig) -> MagicMock:
+    """An engine client without prefix caching, so the chat template is not
+    probed for `reasoning_reuse`."""
+    engine = MagicMock(spec=AsyncLLM)
+    engine.errored = False
+    engine.model_config = model_config
+    engine.vllm_config = MockVllmConfig(model_config, MockParallelConfig())
+    return engine
 
 
 def _build_renderer(model_config: MockModelConfig):
@@ -130,9 +144,7 @@ def _build_serving_chat(
 @pytest.mark.asyncio
 async def test_chat_error_non_stream(monkeypatch: pytest.MonkeyPatch):
     """Test finish_reason='error' returns 500 InternalServerError (non-streaming)."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -180,9 +192,7 @@ async def test_chat_error_non_stream(monkeypatch: pytest.MonkeyPatch):
 async def test_openai_chat_keeps_mm_cache_for_engine_execution(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -235,9 +245,7 @@ def _build_serving_render(
 async def test_renderer_only_chat_request_skips_mm_cache(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -261,9 +269,7 @@ async def test_renderer_only_chat_request_skips_mm_cache(
 @pytest.mark.parametrize("include_usage", [False, True])
 async def test_chat_error_stream(include_usage: bool, monkeypatch: pytest.MonkeyPatch):
     """Test finish_reason='error' returns 500 InternalServerError (streaming)."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 
@@ -347,9 +353,7 @@ async def test_chat_error_stream_first_chunk(
     include_usage: bool, monkeypatch: pytest.MonkeyPatch
 ):
     """An error before the first token must reach the streaming client."""
-    mock_engine = MagicMock(spec=AsyncLLM)
-    mock_engine.errored = False
-    mock_engine.model_config = MockModelConfig()
+    mock_engine = _mock_async_llm(MockModelConfig())
     mock_engine.input_processor = MagicMock()
     mock_engine.renderer = _build_renderer(mock_engine.model_config)
 

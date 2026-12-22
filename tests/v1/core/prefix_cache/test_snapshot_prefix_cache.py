@@ -1181,3 +1181,251 @@ def test_mode_selection(layout: str, mode: str | None, expected: str):
         tokens = list(range(49))
         _run(scheduler, _request(tokens))
         assert _hit(scheduler, tokens) == 48
+
+
+# Reasoning-aware eviction (`SamplingParams.reasoning_reuse`). Each request of
+# a tool loop decodes `_OUT` tokens (all 7) and the next request appends a
+# `_OUT`-token tool result, so no two snapshots share a window block.
+_OUT = 60
+_TOOL_CALL = [7]  # The sampled token: every output ends in a tool call.
+_ANSWER = [8]  # Never sampled: every output is a final answer.
+
+
+def _loop_request(prompt: list[int], end_ids: list[int], **params) -> Request:
+    return _request(prompt, max_tokens=_OUT, tool_call_end_token_ids=end_ids, **params)
+
+
+def _next_prompt(request: Request, tool_result: int) -> list[int]:
+    """The next prompt of the loop: prompt, output, tool result."""
+    return [*request.all_token_ids, *range(tool_result, tool_result + _OUT)]
+
+
+def _prompt_and_output(
+    scheduler: Scheduler, request: Request
+) -> tuple[Snapshot, Snapshot]:
+    """The request's deepest prompt and output snapshots."""
+    nodes = _cache(scheduler).nodes
+    prompt = request.num_prompt_tokens // BS
+    output = (request.num_tokens - 1) // BS
+    return (
+        nodes[request.block_hashes[prompt - 1]],
+        nodes[request.block_hashes[output - 1]],
+    )
+
+
+def _older_session(scheduler: Scheduler) -> Snapshot:
+    """An unrelated session that finished first: LRU evicts it first."""
+    return _turn(scheduler, list(range(5000, 5037)))
+
+
+def _tool_loop(scheduler: Scheduler, *end_ids: list[int], **params) -> list[Request]:
+    """Run one request per entry of `end_ids`, each continuing the last."""
+    requests: list[Request] = []
+    prompt = list(range(37))
+    for i, ids in enumerate(end_ids):
+        if requests:
+            prompt = _next_prompt(requests[-1], 100 * i)
+        requests.append(_loop_request(prompt, ids, **params))
+        _run(scheduler, requests[-1])
+    return requests
+
+
+def _loop_labels(scheduler: Scheduler, requests: list[Request]) -> dict:
+    labels = {}
+    for i, request in enumerate(requests, 1):
+        p, o = _prompt_and_output(scheduler, request)
+        labels |= {p: f"p{i}", o: f"o{i}"}
+    return labels
+
+
+@pytest.mark.parametrize("layout", ["mamba", "swa", "fa2"])
+@pytest.mark.parametrize("label", [None, "always", "never"])
+def test_never_evicts_the_output_first(layout: str, label: str | None):
+    """`never`: the next prompt drops the output, so the output's snapshots go
+    before older sessions. `None` and `always` keep today's order."""
+    scheduler = _scheduler(LAYOUTS[layout](), num_blocks=128)
+    b = _older_session(scheduler)
+    request = _loop_request(list(range(37)), _TOOL_CALL, reasoning_reuse=label)
+    _run(scheduler, request)
+    p, o = _prompt_and_output(scheduler, request)
+    order = _eviction_order(scheduler, {b: "b", p: "p", o: "o"})
+    if label == "never":
+        assert order == ["o", "b", "p"]
+    elif layout == "fa2":
+        assert order == ["b", "o", "p"]
+    else:
+        assert order == ["b", "p", "o"]
+
+
+@pytest.mark.parametrize("layout", ["mamba", "swa", "fa2"])
+def test_tool_call_keeps_the_output_and_the_loops_first_prompt(layout: str):
+    """After a tool call the next request resumes from the output, and the
+    next user message from the loop's first prompt. Only the second request's
+    own prompt snapshot is dead; the first prompt ends up newest."""
+    scheduler = _scheduler(LAYOUTS[layout](), num_blocks=128)
+    b = _older_session(scheduler)
+    requests = _tool_loop(
+        scheduler, _TOOL_CALL, _TOOL_CALL, reasoning_reuse="within_tool_loop"
+    )
+    labels = _loop_labels(scheduler, requests)
+    names = {name: node for node, name in labels.items()}
+    nodes = _cache(scheduler).nodes.values()
+    assert names["p1"].last_use == max(n.last_use for n in nodes)
+    assert names["p2"].deprioritized
+    order = _eviction_order(scheduler, labels | {b: "b"})
+    if layout == "fa2":
+        # Dense chains go from the leaf; p2 has children.
+        assert order == ["b", "o2", "p2", "o1", "p1"]
+    else:
+        assert order == ["p2", "b", "o1", "o2", "p1"]
+
+
+@pytest.mark.parametrize("layout", ["mamba", "swa", "fa2"])
+def test_final_answer_evicts_the_loop_before_older_sessions(layout: str):
+    """After the final answer the next user message resumes from the loop's
+    first prompt: everything the loop added after it goes first."""
+    scheduler = _scheduler(LAYOUTS[layout](), num_blocks=128)
+    b = _older_session(scheduler)
+    requests = _tool_loop(
+        scheduler,
+        _TOOL_CALL,
+        _TOOL_CALL,
+        _ANSWER,
+        reasoning_reuse="within_tool_loop",
+    )
+    order = _eviction_order(scheduler, _loop_labels(scheduler, requests) | {b: "b"})
+    if layout == "fa2":
+        assert order == ["o3", "p3", "o2", "p2", "o1", "b", "p1"]
+    else:
+        assert order == ["p2", "o3", "p3", "o2", "o1", "b", "p1"]
+
+
+@pytest.mark.parametrize("layout", ["mamba", "fa2"])
+def test_loop_of_one_request_drops_its_output(layout: str):
+    """A final answer of a request that cannot call tools is `never`."""
+    scheduler = _scheduler(LAYOUTS[layout](), num_blocks=128)
+    b = _older_session(scheduler)
+    (request,) = _tool_loop(scheduler, [], reasoning_reuse="within_tool_loop")
+    p, o = _prompt_and_output(scheduler, request)
+    assert _eviction_order(scheduler, {b: "b", p: "p", o: "o"}) == ["o", "b", "p"]
+
+
+def test_hit_returns_a_deprioritized_snapshot_to_lru():
+    """A request that does resume from a deprioritized snapshot makes it
+    ordinary again."""
+    scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
+    first = _loop_request(list(range(37)), _TOOL_CALL, reasoning_reuse="never")
+    _run(scheduler, first)
+    _, o = _prompt_and_output(scheduler, first)
+    assert o.deprioritized
+    _run(scheduler, _loop_request(_next_prompt(first, 100), _TOOL_CALL))
+    assert not o.deprioritized and o in _cache(scheduler).eviction.lru
+
+
+@pytest.mark.parametrize("status", ["abort", "preempt"])
+def test_interrupted_requests_ignore_the_label(status: str):
+    scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
+    request = _loop_request(list(range(37)), _TOOL_CALL, reasoning_reuse="never")
+    scheduler.add_request(request)
+    while request.num_output_tokens < _OUT // 2:
+        _step(scheduler)
+    if status == "preempt":
+        scheduler.running.remove(request)
+        scheduler._preempt_request(request, 0.0)
+    else:
+        scheduler.finish_requests(request.request_id, RequestStatus.FINISHED_ABORTED)
+    check_cache(_cache(scheduler))
+    assert not _cache(scheduler).eviction.deprioritized
+
+
+def test_non_continuing_request_starts_a_new_loop():
+    """A prompt that does not repeat the previous output verbatim is not part
+    of its tool loop: its own prompt snapshot is its loop's first."""
+    scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
+    (first,) = _tool_loop(scheduler, _TOOL_CALL, reasoning_reuse="within_tool_loop")
+    prompt = _next_prompt(first, 100)
+    prompt[first.num_tokens - 1] = 9  # The replayed output ends differently.
+    second = _loop_request(prompt, _TOOL_CALL, reasoning_reuse="within_tool_loop")
+    scheduler.add_request(second)
+    _step(scheduler)
+    assert _cache(scheduler).reqs[second.request_id].loop_pin is None
+    _run(scheduler)
+    p2, o2 = _prompt_and_output(scheduler, second)
+    assert not p2.deprioritized
+    assert list(_cache(scheduler).eviction.lru)[-2:] == [p2, o2]
+
+
+@pytest.mark.parametrize("end", ["finish", "abort", "preempt"])
+def test_second_pin_holds_the_loops_first_prompt(end: str):
+    """While a loop request runs, the loop's first prompt snapshot is pinned:
+    pressure evicts unpinned snapshots instead. Only continuing requests take
+    the pin, and every way out of the scheduler releases it."""
+    scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
+    cache = _cache(scheduler)
+    pool = scheduler.kv_cache_manager.block_pool
+    b = _older_session(scheduler)
+    first = _loop_request(
+        list(range(37)), _TOOL_CALL, reasoning_reuse="within_tool_loop"
+    )
+    scheduler.add_request(first)
+    _step(scheduler)
+    assert cache.reqs[first.request_id].loop_pin is None
+    _run(scheduler)
+    p1, _ = _prompt_and_output(scheduler, first)
+    second = _loop_request(
+        _next_prompt(first, 100), _ANSWER, reasoning_reuse="within_tool_loop"
+    )
+    scheduler.add_request(second)
+    _step(scheduler)
+    assert cache.reqs[second.request_id].loop_pin is p1
+    assert p1.pins == 1 and p1 not in list(cache.eviction)
+    # Pressure takes the older session, not the pinned first prompt.
+    held = _pop_uncached(scheduler) + pool.get_new_blocks(1)
+    assert not b.alive and p1.state is not None
+    pool.free_blocks(held)
+    check_cache(cache)
+    if end == "finish":
+        _run(scheduler)
+    else:
+        if end == "preempt":
+            scheduler.running.remove(second)
+            scheduler._preempt_request(second, 0.0)
+            assert second.request_id not in cache.reqs and p1.pins == 0
+        scheduler.finish_requests(second.request_id, RequestStatus.FINISHED_ABORTED)
+    check_cache(cache, quiescent=True)
+    assert p1.pins == 0
+    assert next(reversed(cache.eviction.lru)) is p1
+
+
+def test_shared_prefix_is_never_deprioritized():
+    """A prompt snapshot at the junction with another session's prefix serves
+    that session too, even if this tool loop has no use for it."""
+    scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
+    (first,) = _tool_loop(scheduler, _TOOL_CALL, reasoning_reuse="within_tool_loop")
+    prompt = _next_prompt(first, 100)[:133]
+    # Another session shares the next prompt up to 128 and has no state there.
+    _run(scheduler, _request(prompt[:128] + [999] * 40))
+    second = _loop_request(prompt, _TOOL_CALL, reasoning_reuse="within_tool_loop")
+    scheduler.add_request(second)
+    _step(scheduler)
+    assert second.shared_prefix_boundary == 128
+    _run(scheduler)
+    junction, _ = _prompt_and_output(scheduler, second)
+    assert junction.position == 128 and not junction.deprioritized
+
+
+def test_superseded_lru_never_leaves_the_loops_first_prompt_deprioritized():
+    scheduler = _scheduler(LAYOUTS["mamba"](), num_blocks=128)
+    cache = _cache(scheduler)
+    cache.eviction = SupersededLRU()
+    requests = _tool_loop(
+        scheduler,
+        _TOOL_CALL,
+        _TOOL_CALL,
+        _TOOL_CALL,
+        _ANSWER,
+        reasoning_reuse="within_tool_loop",
+    )
+    p1, _ = _prompt_and_output(scheduler, requests[0])
+    assert not p1.deprioritized
+    assert next(reversed(cache.eviction.lru)) is p1

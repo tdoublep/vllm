@@ -634,9 +634,7 @@ class KVCacheManager:
             or num_external_computed_tokens > 0
         ):
             if num_new_computed_tokens:
-                self.coordinator.acquire(
-                    request.request_id, hit, num_local_computed_tokens
-                )
+                self.coordinator.acquire(request, hit, num_local_computed_tokens)
             self.coordinator.allocate_new_computed_blocks(
                 request_id=request.request_id,
                 new_computed_blocks=new_computed_block_list,
