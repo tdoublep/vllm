@@ -195,6 +195,16 @@ class SnapshotKVCacheCoordinator(HybridKVCacheCoordinator):
                     if next_position > p + layout.alignment:
                         i = bisect_left(positions, next_position, i)
                     continue
+            # A Mamba decode boundary committed while the request runs stays
+            # unpinned. Layouts without checkpoint groups are unchanged. A consumer that
+            # receives fresh recurrent state each turn keeps no local decode state.
+            decode_running = (
+                bool(layout.pending_group_ids)
+                and final_length is None
+                and p > request.num_prompt_tokens
+            )
+            if decode_running and cache.uses_remote_state(rid):
+                continue
             released = cache.commit(
                 rid,
                 prefix_hash=layout.key(request.block_hashes, p),
@@ -202,6 +212,7 @@ class SnapshotKVCacheCoordinator(HybridKVCacheCoordinator):
                 block_tables=tables,
                 state_blocks=state,
                 cache_partial_block=cache_partial_block,
+                advance_pin=not decode_running,
             )
             if released:
                 pool.release_cache_held(released)

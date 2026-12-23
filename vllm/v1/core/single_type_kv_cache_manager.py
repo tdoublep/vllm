@@ -2429,9 +2429,14 @@ class MambaManager(SingleTypeKVCacheManager):
                 request_id, processed_computed_tokens, num_prompt_tokens
             )
             if resume_idx is not None:
-                # Hold one common-boundary state; `_remove_blocks_in_range`
-                # retires the previous one and the states in between.
-                self._decode_resume_blocks[request_id] = resume_idx
+                blocks = self.req_to_blocks.get(request_id, ())
+                if self.on_checkpoint is not None and blocks[resume_idx].cache_ref_cnt:
+                    # A snapshot holds this state now; let the request free it.
+                    self._decode_resume_blocks.pop(request_id, None)
+                else:
+                    # Hold one common-boundary state; `_remove_blocks_in_range`
+                    # retires the previous one and the states in between.
+                    self._decode_resume_blocks[request_id] = resume_idx
         super().remove_skipped_blocks(
             request_id, processed_computed_tokens, num_prompt_tokens
         )
@@ -2923,6 +2928,32 @@ class MambaManager(SingleTypeKVCacheManager):
                     if block.is_null or block.block_hash is None:
                         continue
                     self._record_cached_boundary(request.request_id, block)
+        if self.prefix_caching and self.on_checkpoint is not None:
+            # Publish the held decode resume state to the snapshot index
+            # as soon as it is final (it is held only once processed tokens pass it).
+            rid = request.request_id
+            idx = self._decode_resume_blocks.get(rid)
+            blocks = self.req_to_blocks.get(rid, ())
+            if idx is not None and idx < len(blocks):
+                block = blocks[idx]
+                hashed = len(request.block_hashes) * self.block_pool.hash_block_size
+                if (
+                    not block.is_null
+                    and block.block_hash is None
+                    and not block.cache_ref_cnt
+                    and hashed >= (idx + 1) * self.block_size
+                ):
+                    self.block_pool.cache_full_blocks(
+                        request=request,
+                        blocks=blocks,
+                        num_cached_blocks=idx,
+                        num_full_blocks=idx + 1,
+                        block_size=self.block_size,
+                        kv_cache_group_id=self.kv_cache_group_id,
+                        materialized=True,
+                    )
+                    if block.block_hash is not None:
+                        self._record_cached_boundary(rid, block)
 
     def _decode_resume_block_idx(
         self,

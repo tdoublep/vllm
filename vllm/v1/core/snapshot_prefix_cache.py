@@ -29,7 +29,9 @@ from vllm.v1.core.snapshot import CachePartialBlock, Snapshot, SnapshotLayout
 
 
 class _ReqState:
-    __slots__ = ("current_snapshot", "cut", "committing", "num_hit", "remote_state")
+    __slots__ = (
+        "current_snapshot", "cut", "committing", "num_hit", "remote_state", "last_decode"
+    )
 
     def __init__(self, num_hit: int = 0) -> None:
         self.current_snapshot: Snapshot | None = None
@@ -37,6 +39,7 @@ class _ReqState:
         self.committing = True  # False once the chain can no longer grow.
         self.num_hit = num_hit
         self.remote_state = False
+        self.last_decode: Snapshot | None = None  # Latest unpinned decode node.
 
 
 class SnapshotCache:
@@ -353,6 +356,7 @@ class SnapshotCache:
         block_tables: Sequence[list[KVCacheBlock]],
         state_blocks: list[KVCacheBlock] | None,
         cache_partial_block: CachePartialBlock | None = None,
+        advance_pin: bool = True,
     ) -> Released:
         """Advance this request to the snapshot ending at `position`. A KV-only
         tail does not advance the pin."""
@@ -405,8 +409,30 @@ class SnapshotCache:
             # KV-only tails never raise the bound for local recovery.
             if position > self.max_position:
                 self.max_position = position
-            self._move_pin(request_state, node)
+            if advance_pin:
+                self._move_pin(request_state, node)
+            else:
+                self._publish_decode(request_state, node)
         return self._take_released()
+
+    def _publish_decode(self, rs: _ReqState, node: Snapshot) -> None:
+        """Keep an unpinned decode-boundary node. It is evictable at once,
+        parents the next decode node, and supersedes the previous one's state."""
+        if node.state is None or node.pins:
+            return
+        self.eviction.discard(node)
+        self.eviction.add(node)
+        prev = rs.last_decode
+        rs.cut = node
+        rs.last_decode = node
+        if (
+            prev is not None
+            and prev is not node
+            and prev.alive
+            and not prev.pins
+            and prev.state is not None
+        ):
+            self._drop_state(prev)
 
     def _publish_partial(
         self, node: Snapshot, cache_partial_block: CachePartialBlock | None
@@ -443,6 +469,14 @@ class SnapshotCache:
         rs = self.reqs.pop(request_id, None)
         if rs is None:
             return []
+        # The turn's tip is its latest decode node, as when it was pinned.
+        last = rs.last_decode
+        if last is not None and last.alive and last.state is not None:
+            cur = rs.current_snapshot
+            if cur is None or last.position > cur.position:
+                self._move_pin(rs, last)
+            elif not last.pins and last is not cur:
+                self._drop_state(last)
         tip = rs.current_snapshot
         if not self.hybrid and tip is not None and tip.alive:
             self.eviction.refresh_chain(tip)
